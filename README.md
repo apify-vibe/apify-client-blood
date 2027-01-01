@@ -4,6 +4,11 @@ This unofficial client manages Actor runs, builds, webhooks and storage
 through Apify API v2. BLOOD is pre-alpha and its TLS
 implementation is unaudited. Keep this experiment off production traffic.
 
+The [example Actor](.actor/README.md) compiles the client into a nonroot
+container. It reads text from `INPUT` and saves line and byte counts to
+the default dataset and the `OUTPUT` record. Run its offline smoke test
+from the repository root.
+
 ## Call any API endpoint
 
 The [coverage table](docs/coverage.md) lists all 243 operations in the pinned

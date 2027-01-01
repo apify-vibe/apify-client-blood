@@ -12,6 +12,7 @@ priv fn expect_json(actual: std.json.Value, expected: str) fails { apify_client.
 priv struct Exchange {
     line: str
     input: str = ""
+    input_type: str = "application/json"
     idempotency_key: str = ""
     status: str = "200 OK"
     content_type: str = "application/json"
@@ -49,7 +50,8 @@ priv fn matches(expected: Exchange, head: str, body: str) -> bool {
         if !keys.is_empty() { return false }
     } else if keys != [expected.idempotency_key.clone()] { return false }
     if expected.input.is_empty() { return body.is_empty() }
-    if !lower.contains("\r\ncontent-type: application/json") { return false }
+    if !lower.contains("\r\ncontent-type: ${expected.input_type}") { return false }
+    if expected.input_type != "application/json" { return body == expected.input }
     let .Ok(actual) = try std.json.Value.parse(body) else { return false }
     let .Ok(wanted) = try std.json.Value.parse(expected.input) else { return false }
     actual == wanted

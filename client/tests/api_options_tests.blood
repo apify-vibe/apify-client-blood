@@ -1,0 +1,59 @@
+namespace apify_client.tests
+
+@timeout(ms: 10000)
+test "API options preserve query pairs and body bytes, and leave the record redirect to the caller" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "POST /v2/actors/jane.doe~example/builds?version=1.2&tag=dev%2Btest&tag=a%26b" },
+            Exchange {
+                line: "PUT /v2/key-value-stores/kv/records/a%3Fb%23c"
+                input: "čaj"
+                input_type: "application/octet-stream"
+            },
+            Exchange {
+                line: "GET /v2/key-value-stores/kv/records/a%3Fb%23c"
+                status: "302 Found"
+                headers: "Location: /download\r\n"
+            },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let query = apify_client.ApiOptions { query: [("tag", "dev+test"), ("tag", "a&b")] }
+                let _ = client.actors_builds_post("jane.doe/example", "1.2", query)?
+                let data: [u8] = "čaj"
+                let upload = apify_client.ApiOptions {
+                    body: .Bytes { content_type: "application/octet-stream", data: data.to_vec() }
+                }
+                let _ = client.key_value_store_record_put("kv", "a?b#c", upload)?
+                let response = client.key_value_store_record_get("kv", "a?b#c")?
+                if response.status != 302 || response.headers.get("Location") != .Some("/download") {
+                    fail apify_client.ActorError { message: "Expected record redirect" }
+                }
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "API options reject wrong bodies, credentials in query names and duplicate required parameters before sending" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let body = apify_client.ApiOptions { body: .Json(std.json.Value.Null) }
+        let query = apify_client.ApiOptions { query: [("ToKeN", "")] }
+        let version = apify_client.ApiOptions { query: [("version", "1.1")] }
+        let path = against_stub([]) { client => try { let _ = client.actor_get("..")? } }?
+        assert path == "Invalid API path segment"
+        let unexpected = against_stub([]) { client => try { let _ = client.actors_get(body)? } }?
+        assert unexpected == "Unexpected request body"
+        let missing = against_stub([]) { client => try { let _ = client.actors_post()? } }?
+        assert missing == "Missing request body"
+        let invalid = against_stub([]) { client => try { let _ = client.actors_get(query)? } }?
+        assert invalid == "Invalid API query name"
+        let duplicate = against_stub([]) { client => try { let _ = client.actors_builds_post("ac", "1.2", version)? } }?
+        assert duplicate == "Duplicate required API parameter"
+        let key = against_stub([]) { client => try { let _ = client.post_charge_run("r1", " ", body)? } }?
+        assert key == "Missing idempotency key"
+    }
+}
