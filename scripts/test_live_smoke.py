@@ -16,6 +16,7 @@ paths = [
 page = b'{"data":{"items":[]}}'
 success = [(200, b'{"data":{"username":"hidden-body"}}')] + [(200, page)] * 3
 mixed = [(401, b"hidden-body"), (302, b""), (200, b"invalid"), (200, page)]
+bad_data = [(200, page), (200, b'{"data":{"items":"hidden-body"}}'), (201, page), (None, b"")]
 report = "PASS user\nPASS actors\nPASS store\nPASS datasets\n"
 
 
@@ -23,6 +24,10 @@ class Fixture(BaseHTTPRequestHandler):
     def handle_call(self):
         requests.append((self.command, self.path, "Authorization" in self.headers))
         status, body = responses.pop(0) if responses else (500, b"")
+        if status is None:
+            # Truncate a reply after headers to exercise a request error.
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhidden-body")
+            return
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "http://127.0.0.1:8080/redirected")
@@ -51,6 +56,11 @@ fi
 [[ $1 == run && "$*" == *"-e APIFY_TOKEN "* && "${!#}" == test-image ]]
 [[ ${APIFY_TOKEN:-} == offline-marker ]]
 unset APIFY_TOKEN
+if [[ -v FAKE_REPORT ]]; then
+    echo offline-marker >&2
+    echo "$FAKE_REPORT"
+    exit 1
+fi
 export SMOKE_OFFLINE=1
 exec live-smoke
 """)
@@ -71,7 +81,9 @@ exec live-smoke
         thread.start()
         for replies, expected, code in [
             (success, report, 0),
-            (mixed, report.replace("PASS", "FAIL", 3), 1),
+            (mixed, "FAIL user HTTP 401\nFAIL actors HTTP 302\nFAIL store invalid JSON\nPASS datasets\n", 1),
+            (bad_data, "FAIL user expected user data\nFAIL actors expected items array\n"
+                       "FAIL store HTTP 201\nFAIL datasets request failed\n", 1),
         ]:
             responses = replies.copy()
             requests = []
@@ -81,4 +93,11 @@ exec live-smoke
             assert result.stderr == "+ set +x\n"
         server.shutdown()
         thread.join()
-print("OK: live smoke, four GETs, no redirects or response output")
+
+    for line in ["FAIL user", "FAIL user HTTP 401 offline-marker", "FAIL user HTTP 4010",
+                 "PASS user hidden-body", "FAIL user invalid JSON\noffline-marker"]:
+        env["FAKE_REPORT"] = report.replace("PASS user", line)
+        invalid = run()
+        assert invalid.returncode == 2 and not invalid.stdout
+        assert invalid.stderr == "+ set +x\nSmoke runner failed before producing a complete report.\n"
+print("OK: live smoke, four GETs, safe failure reasons, no redirects or response output")

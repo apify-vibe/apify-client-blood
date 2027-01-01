@@ -8,24 +8,44 @@ priv fn api() -> apify_client.ApifyClient needs { std.sys.Env } fails { apify_cl
     apify_client.ApifyClient.platform()?
 }
 
-priv fn valid(result: Result<http.ClientResponse, apify_client.ActorError>, page: bool) -> bool {
-    let .Ok(response) = result else { return false }
-    if response.status != 200 { return false }
-    let .Ok(envelope) = try response.json<std.json.Value>() else { return false }
-    let data = envelope.get("data") ?? std.json.Value.Null
-    if page { return (data.get("items") ?? .Null).is_array() }
-    // /users/me can return either private user info or proxy user info.
-    (data.get("username") ?? .Null).as_str() is .Some(_) ||
-        (data.get("plan") ?? .Null).is_object()
+// api_call wraps non-2xx statuses in ActorError. Rebuild the code and discard all other text.
+priv fn request_failure(message: str) -> str {
+    let prefix = "Apify API returned HTTP "
+    if message.starts_with(prefix) && message.len() == prefix.len() + 3 {
+        let status = std.num.parse_u64(message[prefix.len()..]) ?? 0
+        if status >= 100 && status <= 599 { return "HTTP $status" }
+    }
+    "request failed"
 }
 
-priv fn report(label: str, ok: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if ok {
-        std.sys.Stdio.write_out("PASS $label\n")?
-        return 0
+priv fn failure(result: Result<http.ClientResponse, apify_client.ActorError>, page: bool) -> Option<str> {
+    match result {
+        .Err(error) => .Some(request_failure(error.message))
+        .Ok(response) => response_failure(response, page)
     }
-    std.sys.Stdio.write_out("FAIL $label\n")?
-    1
+}
+
+priv fn response_failure(response: http.ClientResponse, page: bool) -> Option<str> {
+    if response.status != 200 { return .Some("HTTP ${response.status}") }
+    let .Ok(envelope) = try response.json<std.json.Value>() else { return .Some("invalid JSON") }
+    let data = envelope.get("data") ?? std.json.Value.Null
+    if page {
+        if !(data.get("items") ?? .Null).is_array() { return .Some("expected items array") }
+        return .None
+    }
+    // /users/me can return either private user info or proxy user info.
+    if (data.get("username") ?? .Null).as_str() is .Some(_) ||
+        (data.get("plan") ?? .Null).is_object() { return .None }
+    .Some("expected user data")
+}
+
+priv fn report(label: str, reason: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if reason is .Some(detail) {
+        std.sys.Stdio.write_out("FAIL $label $detail\n")?
+        return 1
+    }
+    std.sys.Stdio.write_out("PASS $label\n")?
+    0
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -36,10 +56,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let search = apify_client.ApiOptions {
             timeout_ms: .Some(15000), query: [("search", "crawler"), ("limit", "1")]
         }
-        let failures = report("user", valid(try client.users_me_get(user), false))?
-        failures += report("actors", valid(try client.actors_get(page), true))?
-        failures += report("store", valid(try client.store_get(search), true))?
-        failures += report("datasets", valid(try client.datasets_get(page), true))?
+        let failures = report("user", failure(try client.users_me_get(user), false))?
+        failures += report("actors", failure(try client.actors_get(page), true))?
+        failures += report("store", failure(try client.store_get(search), true))?
+        failures += report("datasets", failure(try client.datasets_get(page), true))?
         if failures > 0 { return 1 }
         0
     }

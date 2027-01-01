@@ -27,9 +27,13 @@ output=$("$engine" run --rm --init --read-only --cap-drop ALL \
 unset APIFY_TOKEN
 
 # Fail closed on unexpected output, including diagnostics from the engine.
-line='(PASS|FAIL)'
-pattern="^$line user"$'\n'"$line actors"$'\n'"$line store"$'\n'"$line datasets$"
-if [[ ! $output =~ $pattern ]]; then
+reason='HTTP [1-5][0-9][0-9]|request failed|invalid JSON|expected user data|expected items array'
+pattern='^'
+for label in user actors store datasets; do
+    if [[ $label != user ]]; then pattern+=$'\n'; fi
+    pattern+="(PASS $label|FAIL $label ($reason))"
+done
+if [[ ! $output =~ $pattern$ ]]; then
     echo 'Smoke runner failed before producing a complete report.' >&2
     exit 2
 fi
