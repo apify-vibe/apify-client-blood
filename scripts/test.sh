@@ -12,6 +12,7 @@ image=$("$engine" build -q -t localhost/apify-client-blood-tests -f Containerfil
         export HOME=/tmp/home
         install -d -m 700 "$HOME" "$HOME/.cache" "$HOME/.cache/blood"
         python3 -B scripts/openapi.py --check
+        python3 -B scripts/test_live_smoke.py
         blood check --offline
         blood lint
         blood test --offline "$@"

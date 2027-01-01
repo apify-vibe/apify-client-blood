@@ -37,10 +37,22 @@ COPY --chown=blood:blood workspace.blood package.lock ./
 COPY --chown=blood:blood client/package.blood ./client/
 COPY --chown=blood:blood .actor/package.blood ./.actor/
 RUN blood pkg fetch
+
+# Reuse the example package manifest and its grants with a read-only entry point.
+FROM dependencies AS smoke-build
+COPY --chown=blood:blood client/*.blood ./client/
+COPY --chown=blood:blood scripts/live-smoke.blood ./.actor/main.blood
+RUN blood build --release --offline example.main -o /tmp/live-smoke
+
+FROM toolchain AS smoke
+COPY --from=smoke-build /tmp/live-smoke /usr/local/bin/live-smoke
+ENTRYPOINT ["/usr/local/bin/live-smoke"]
+
 FROM toolchain
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 USER blood
 COPY --from=dependencies --chown=blood:blood /opt/blood/pkgs /opt/blood/pkgs
+COPY --from=smoke /usr/local/bin/live-smoke /usr/local/bin/live-smoke
 WORKDIR /work

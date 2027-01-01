@@ -1,0 +1,46 @@
+namespace example
+
+/// Run the same four requests in the offline test. Never route a credential to the fixture.
+priv fn api() -> apify_client.ApifyClient needs { std.sys.Env } fails { apify_client.ActorError } {
+    if (std.os.env("APIFY_TOKEN") ?? "").is_empty() && (std.os.env("SMOKE_OFFLINE") ?? "") == "1" {
+        return apify_client.ApifyClient.loopback(8080)
+    }
+    apify_client.ApifyClient.platform()?
+}
+
+priv fn valid(result: Result<http.ClientResponse, apify_client.ActorError>, page: bool) -> bool {
+    let .Ok(response) = result else { return false }
+    if response.status != 200 { return false }
+    let .Ok(envelope) = try response.json<std.json.Value>() else { return false }
+    let data = envelope.get("data") ?? std.json.Value.Null
+    if page { return (data.get("items") ?? .Null).is_array() }
+    // /users/me can return either private user info or proxy user info.
+    (data.get("username") ?? .Null).as_str() is .Some(_) ||
+        (data.get("plan") ?? .Null).is_object()
+}
+
+priv fn report(label: str, ok: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ok {
+        std.sys.Stdio.write_out("PASS $label\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("FAIL $label\n")?
+    1
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup } {
+        let .Ok(client) = try api() else { return 2 }
+        let user = apify_client.ApiOptions { timeout_ms: .Some(15000) }
+        let page = apify_client.ApiOptions { timeout_ms: .Some(15000), query: [("limit", "1")] }
+        let search = apify_client.ApiOptions {
+            timeout_ms: .Some(15000), query: [("search", "crawler"), ("limit", "1")]
+        }
+        let failures = report("user", valid(try client.users_me_get(user), false))?
+        failures += report("actors", valid(try client.actors_get(page), true))?
+        failures += report("store", valid(try client.store_get(search), true))?
+        failures += report("datasets", valid(try client.datasets_get(page), true))?
+        if failures > 0 { return 1 }
+        0
+    }
+}

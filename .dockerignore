@@ -5,3 +5,4 @@
 !.actor/*.json
 !.actor/*.blood
 !client/*.blood
+!scripts/live-smoke.blood

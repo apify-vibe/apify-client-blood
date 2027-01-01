@@ -134,6 +134,17 @@ and coverage table. To update the pin, review the new schema, replace
 comparison, pass `--check --peers JS_ROOT PY_ROOT` with the two source
 directories at the revisions in the coverage table.
 
+## Check the live API
+
+For a separate live check, run `scripts/live-smoke.sh` with `APIFY_TOKEN` in
+the environment. Use a test account with read access. The script builds the
+BLOOD client with Podman and passes the token only to the running container.
+
+The client sends four GET requests to `api.apify.com`. It reads the current
+account, lists Actors, searches Apify Store for `crawler` and lists datasets.
+Each list requests one result. Expect one `PASS` or `FAIL` per call and a
+nonzero exit code if any check fails. The script omits response bodies.
+
 The [Apify API v2 reference](https://docs.apify.com/api/v2) defines the HTTP
 operations. The [Rust client](https://github.com/apify/apify-client-rust)
 informed the resource design. See [NOTICE](NOTICE) and [LICENSE](LICENSE).
