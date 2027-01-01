@@ -69,38 +69,27 @@ pub fn ApifyClient.get_record(client: ApifyClient, key: str) -> std.json.Value
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }
 {
-    let name = storage_segment(key)?
-    let req = http.ClientRequest.get("${client.origin}/v2/key-value-stores/${client.store}/records/$name")
-    let response = api_call(client, move req)?
-    response.json<std.json.Value>() catch {
-        _ => fail ActorError { message: "Expected a JSON record" }
-    }
+    client.key_value_store(client.store).get_record(key)?
 }
 
 pub fn ApifyClient.set_record(client: ApifyClient, key: str, value: std.json.Value)
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }
 {
-    let name = storage_segment(key)?
-    let req = http.ClientRequest.put("${client.origin}/v2/key-value-stores/${client.store}/records/$name")
-    let _ = api_call(client, req.with_json(value))?
+    client.key_value_store(client.store).set_record(key, value)?
 }
 
 pub fn ApifyClient.push_data(client: ApifyClient, item: std.json.Value)
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }
 {
-    let req = http.ClientRequest.post("${client.origin}/v2/datasets/${client.dataset}/items")
-    let _ = api_call(client, req.with_json(item))?
+    client.dataset(client.dataset).push_data(item)?
 }
 
 pub fn ApifyClient.add_request(client: ApifyClient, url: str, unique_key: str)
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }
 {
-    let body = std.json.object()
-    body.push("url", .Str(url.clone()))
-    body.push("uniqueKey", .Str(unique_key.clone()))
-    let req = http.ClientRequest.post("${client.origin}/v2/request-queues/${client.queue}/requests")
-    let _ = api_call(client, req.with_json(body.finish()))?
+    let req = enqueue_request(client.request_queue(client.queue), url, unique_key)?
+    let _ = api_call(client, move req)?
 }

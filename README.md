@@ -28,6 +28,23 @@ Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
 Loopback clients use no credentials. Requests reject redirects and non-2xx
 responses. Errors omit server response bodies. The client does not retry writes.
 
+## Choose a storage by ID or name
+
+Pass an ID, `owner/name` or `owner~name` to any of these methods.
+Call `get()` on the returned handle to read the storage metadata.
+
+| Handle | Read | Write |
+|---|---|---|
+| `client.dataset(id)` | `list_items(offset, limit)` returns a JSON array | `push_data(item)` accepts one object or an array of objects |
+| `client.key_value_store(id)` | `get_record(key)` returns the JSON value. `list_keys(limit, exclusive_start_key)` returns a page of keys | `set_record(key, value)` stores JSON |
+| `client.request_queue(id)` | `head(limit)` and `list_requests(limit, cursor)` return pages of requests | `add_request(url, unique_key)` returns the request ID and duplicate status |
+
+List methods default to 100 entries. Start at offset 0 for datasets.
+For key-value stores and queues, omit the cursor on the first call.
+Pass `.Some(nextExclusiveStartKey)` or `.Some(nextCursor)` from the last
+response to get the next page. The default queue shortcut
+`client.add_request(url, unique_key)` discards the response body.
+
 ## Work with Actors, runs and builds
 
 Select an Actor by ID, `owner/name` or `owner~name`. The client uses
@@ -58,7 +75,8 @@ The client returns the API's `data` object, including pagination fields.
 ## Manage the current Actor run
 
 Call `client.metamorph(run_id, target_actor_id, input, build)` to switch
-Actors. Omit `build` for the target Actor's default build.
+Actors. Pass `.Some("beta")` for a specific build tag or omit `build`
+for the target Actor's default build.
 `client.reboot(run_id)` restarts the container. Both return the run object.
 Persist any state you need before either call.
 

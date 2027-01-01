@@ -1,0 +1,149 @@
+namespace apify_client
+
+pub struct DatasetClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.dataset(client: ApifyClient, id: str) -> DatasetClient from { client } {
+    DatasetClient { client, id: id.clone() }
+}
+
+pub fn DatasetClient.get(resource: DatasetClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(resource.id)?
+    get_data(resource.client, "datasets/$id")?
+}
+
+/// Dataset items come back as an array, without the data envelope.
+pub fn DatasetClient.list_items(dataset: DatasetClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(dataset.id)?
+    if limit == 0 { fail ActorError { message: "Expected a positive limit" } }
+    let url = "${dataset.client.origin}/v2/datasets/$id/items?offset=$offset&limit=$limit"
+    let response = api_call(dataset.client, http.ClientRequest.get(url))?
+    let items = response.json<std.json.Value>() ?? std.json.Value.Null
+    if !items.is_array() { fail ActorError { message: "Expected a JSON array of dataset items" } }
+    items
+}
+
+pub fn DatasetClient.push_data(dataset: DatasetClient, item: std.json.Value)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(dataset.id)?
+    let req = http.ClientRequest.post("${dataset.client.origin}/v2/datasets/$id/items")
+    let _ = api_call(dataset.client, req.with_json(item))?
+}
+
+pub struct KeyValueStoreClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.key_value_store(client: ApifyClient, id: str) -> KeyValueStoreClient from { client } {
+    KeyValueStoreClient { client, id: id.clone() }
+}
+
+pub fn KeyValueStoreClient.get(resource: KeyValueStoreClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(resource.id)?
+    get_data(resource.client, "key-value-stores/$id")?
+}
+
+pub fn KeyValueStoreClient.list_keys(
+    store: KeyValueStoreClient, limit: u64 = 100, exclusive_start_key: Option<str> = .None,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(store.id)?
+    if limit == 0 || limit > 1000 { fail ActorError { message: "Expected a limit between 1 and 1000" } }
+    let path = "key-value-stores/$id/keys?limit=$limit"
+    if exclusive_start_key is .Some(key) { path.push("&exclusiveStartKey=${query_value(key)}") }
+    get_data(store.client, path)?
+}
+
+priv fn record_url(store: KeyValueStoreClient, key: str) -> str fails { ActorError } {
+    let id = resource_id(store.id)?
+    let name = storage_segment(key)?
+    "${store.client.origin}/v2/key-value-stores/$id/records/$name"
+}
+
+pub fn KeyValueStoreClient.get_record(store: KeyValueStoreClient, key: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let req = http.ClientRequest.get(record_url(store, key)?)
+    let response = api_call(store.client, move req)?
+    response.json<std.json.Value>() catch {
+        _ => fail ActorError { message: "Expected a JSON record" }
+    }
+}
+
+pub fn KeyValueStoreClient.set_record(store: KeyValueStoreClient, key: str, value: std.json.Value)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let req = http.ClientRequest.put(record_url(store, key)?)
+    let _ = api_call(store.client, req.with_json(value))?
+}
+
+pub struct RequestQueueClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.request_queue(client: ApifyClient, id: str) -> RequestQueueClient from { client } {
+    RequestQueueClient { client, id: id.clone() }
+}
+
+pub fn RequestQueueClient.get(resource: RequestQueueClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(resource.id)?
+    get_data(resource.client, "request-queues/$id")?
+}
+
+pub fn RequestQueueClient.list_requests(queue: RequestQueueClient, limit: u64 = 100, cursor: Option<str> = .None) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(queue.id)?
+    if limit == 0 || limit > 10_000 { fail ActorError { message: "Expected a limit between 1 and 10000" } }
+    let path = "request-queues/$id/requests?limit=$limit"
+    if cursor is .Some(value) { path.push("&cursor=${query_value(value)}") }
+    get_data(queue.client, path)?
+}
+
+pub fn RequestQueueClient.head(queue: RequestQueueClient, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(queue.id)?
+    if limit == 0 { fail ActorError { message: "Expected a positive limit" } }
+    get_data(queue.client, "request-queues/$id/head?limit=$limit")?
+}
+
+priv fn enqueue_request(queue: RequestQueueClient, url: str, unique_key: str) -> http.ClientRequest fails { ActorError } {
+    let id = resource_id(queue.id)?
+    let body = std.json.object()
+    body.push("url", .Str(url.clone()))
+    body.push("uniqueKey", .Str(unique_key.clone()))
+    let req = http.ClientRequest.post("${queue.client.origin}/v2/request-queues/$id/requests")
+    req.with_json(body.finish())
+}
+
+pub fn RequestQueueClient.add_request(queue: RequestQueueClient, url: str, unique_key: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    resource_data(queue.client, enqueue_request(queue, url, unique_key)?)?
+}

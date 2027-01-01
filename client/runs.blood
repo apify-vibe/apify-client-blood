@@ -1,35 +1,5 @@
 namespace apify_client
 
-/// Actor and storage APIs accept a plain ID or an owner and name joined by a tilde.
-priv fn resource_id(id: str) -> str fails { ActorError } {
-    let parts = id.replace("/", "~").split("~")
-    if parts.len() == 1 { return storage_segment(id)? }
-    if parts.len() != 2 { fail ActorError { message: "Invalid resource ID" } }
-    let owner = storage_segment(parts[0])?
-    let name = storage_segment(parts[1])?
-    "$owner~$name"
-}
-
-priv fn query_value(value: str) -> str {
-    let encoded = ""
-    std.url.encode_component(mut encoded, value)
-    encoded
-}
-
-/// Most v2 endpoints wrap the resource in a data object. Records, items and logs do not.
-priv fn resource_data(client: ApifyClient, move request: http.ClientRequest) -> std.json.Value
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
-    fails { ActorError }
-{
-    let response = api_call(client, move request)?
-    let .Ok(envelope) = try response.json<std.json.Value>() else {
-        fail ActorError { message: "Expected a JSON response" }
-    }
-    let data = envelope.get("data") ?? std.json.Value.Null
-    if !data.is_object() { fail ActorError { message: "Expected a data object" } }
-    data
-}
-
 /// Submit a single charge. The caller must enforce the budget and supply a unique key per event batch.
 pub fn ApifyClient.charge(
     client: ApifyClient, run_id: str, event_name: str, count: u64,

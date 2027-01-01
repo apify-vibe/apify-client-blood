@@ -1,0 +1,92 @@
+namespace apify_client.tests
+
+@timeout(ms: 10000)
+test "dataset reads return raw arrays and writes accept a batch" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/datasets/owner~sample", body: r#"{"data":{"id":"ds"}}"# },
+            Exchange { line: "GET /v2/datasets/owner~sample/items?offset=1&limit=2", body: r#"[{"data":"one"},{"data":"two"}]"# },
+            Exchange { line: "POST /v2/datasets/owner~sample/items", input: r#"[{"n":1},{"n":2}]"#, status: "201 Created" },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let dataset = client.dataset("owner~sample")
+                expect_json(dataset.get()?, r#"{"id":"ds"}"#)?
+                expect_json(dataset.list_items(1, 2)?, r#"[{"data":"one"},{"data":"two"}]"#)?
+                dataset.push_data(sample(r#"[{"n":1},{"n":2}]"#))?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "store metadata and key pages are wrapped, record data stays intact" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/key-value-stores/kv", body: r#"{"data":{"id":"kv"}}"# },
+            Exchange { line: "GET /v2/key-value-stores/kv/keys?limit=1&exclusiveStartKey=A%26B", body: r#"{"data":{"isTruncated":true,"nextExclusiveStartKey":"B","items":[{"key":"B"}]}}"# },
+            Exchange { line: "GET /v2/key-value-stores/kv/records/INPUT", body: r#"{"data":"raw record"}"# },
+            Exchange { line: "PUT /v2/key-value-stores/kv/records/OUTPUT", input: r#"{"ok":true}"#, status: "201 Created" },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let store = client.key_value_store("kv")
+                expect_json(store.get()?, r#"{"id":"kv"}"#)?
+                let keys = store.list_keys(1, .Some("A&B"))?
+                expect_json(keys, r#"{"isTruncated":true,"nextExclusiveStartKey":"B","items":[{"key":"B"}]}"#)?
+                expect_json(store.get_record("INPUT")?, r#"{"data":"raw record"}"#)?
+                store.set_record("OUTPUT", sample(r#"{"ok":true}"#))?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "request queue encodes the cursor and returns deduplication details" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/request-queues/rq", body: r#"{"data":{"id":"rq"}}"# },
+            Exchange { line: "GET /v2/request-queues/rq/requests?limit=2&cursor=a%2Bb%3D", body: r#"{"data":{"items":[],"nextCursor":"xyz"}}"# },
+            Exchange { line: "GET /v2/request-queues/rq/head?limit=3", body: r#"{"data":{"items":[],"hadMultipleClients":true}}"# },
+            Exchange { line: "POST /v2/request-queues/rq/requests", input: r#"{"url":"https://example.org/","uniqueKey":"key"}"#, status: "201 Created", body: r#"{"data":{"requestId":"request","wasAlreadyPresent":true,"wasAlreadyHandled":false}}"# },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let queue = client.request_queue("rq")
+                expect_json(queue.get()?, r#"{"id":"rq"}"#)?
+                expect_json(queue.list_requests(2, .Some("a+b="))?, r#"{"items":[],"nextCursor":"xyz"}"#)?
+                expect_json(queue.head(3)?, r#"{"items":[],"hadMultipleClients":true}"#)?
+                let result = queue.add_request("https://example.org/", "key")?
+                expect_json(result, r#"{"requestId":"request","wasAlreadyPresent":true,"wasAlreadyHandled":false}"#)?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "storage handles reject malformed IDs, keys and response shapes" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let key = against_stub([]) { client =>
+            try { let _ = client.key_value_store("kv").get_record("../elsewhere")? }
+        }?
+        assert !key.is_empty()
+        let id = against_stub([]) { client =>
+            try { let _ = client.request_queue("x?y").head()? }
+        }?
+        assert !id.is_empty()
+        let size = against_stub([]) { client =>
+            try { let _ = client.request_queue("rq").list_requests(10_001)? }
+        }?
+        assert !size.is_empty()
+        let plan = [Exchange { line: "GET /v2/datasets/ds/items?offset=0&limit=100", body: r#"{"data":[]}"# }]
+        let message = against_stub(plan) { client => try { let _ = client.dataset("ds").list_items()? } }?
+        assert message == "Expected a JSON array of dataset items"
+    }
+}
