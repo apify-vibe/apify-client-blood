@@ -48,6 +48,15 @@ FROM toolchain AS smoke
 COPY --from=smoke-build /tmp/live-smoke /usr/local/bin/live-smoke
 ENTRYPOINT ["/usr/local/bin/live-smoke"]
 
+FROM dependencies AS verify-build
+COPY --chown=blood:blood client/*.blood ./client/
+COPY --chown=blood:blood scripts/live-verify.blood ./.actor/main.blood
+RUN blood build --release --offline example.main -o /tmp/live-verify
+
+FROM toolchain AS verify
+COPY --from=verify-build /tmp/live-verify /usr/local/bin/live-verify
+ENTRYPOINT ["/usr/local/bin/live-verify"]
+
 FROM toolchain
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
@@ -55,4 +64,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
 USER blood
 COPY --from=dependencies --chown=blood:blood /opt/blood/pkgs /opt/blood/pkgs
 COPY --from=smoke /usr/local/bin/live-smoke /usr/local/bin/live-smoke
+COPY --from=verify /usr/local/bin/live-verify /usr/local/bin/live-verify
 WORKDIR /work

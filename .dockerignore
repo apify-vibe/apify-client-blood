@@ -6,3 +6,4 @@
 !.actor/*.blood
 !client/*.blood
 !scripts/live-smoke.blood
+!scripts/live-verify.blood

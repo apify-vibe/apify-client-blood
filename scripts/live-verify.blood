@@ -1,0 +1,341 @@
+namespace example
+
+/// Offline loopback mode only activates when no token is present and VERIFY_OFFLINE=1.
+priv fn api() -> apify_client.ApifyClient needs { std.sys.Env } fails { apify_client.ActorError } {
+    if (std.os.env("APIFY_TOKEN") ?? "").is_empty() && (std.os.env("VERIFY_OFFLINE") ?? "") == "1" {
+        return apify_client.ApifyClient.loopback(8080)
+    }
+    apify_client.ApifyClient.platform()?
+}
+
+priv fn hex_nibble(n: u8) -> str {
+    match n {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "a"
+        11 => "b"
+        12 => "c"
+        13 => "d"
+        14 => "e"
+        _ => "f"
+    }
+}
+
+priv fn hex_suffix() -> str needs { std.sys.Clock, std.sys.Random } {
+    let out = ""
+    match try std.sys.Random.bytes(8) {
+        .Ok(bytes) => {
+            for b in bytes {
+                out.push(hex_nibble((b >> 4) & 15))
+                out.push(hex_nibble(b & 15))
+            }
+        }
+        .Err(_) => {
+            let v = std.sys.Clock.now()
+            for _ in 0..16 {
+                out.push(hex_nibble((v & 15).to_u8()))
+                v = v >> 4
+            }
+        }
+    }
+    out
+}
+
+priv fn text_bytes(text: str) -> Vec<u8> {
+    let raw: [u8] = text
+    let out: Vec<u8> = []
+    for b in raw { out.push(b) }
+    out
+}
+
+// Rebuild HTTP status codes and map every other error to a fixed safe string.
+priv fn error_reason(message: str) -> str {
+    let prefix = "Apify API returned HTTP "
+    if message.starts_with(prefix) && message.len() == prefix.len() + 3 {
+        let status = std.num.parse_u64(message[prefix.len()..]) ?? 0
+        if status >= 100 && status <= 599 { return "HTTP $status" }
+    }
+    if message == "Expected a JSON response" || message == "Expected a JSON record" { return "invalid JSON" }
+    if message == "Expected a data object" { return "expected data object" }
+    if message == "Expected a JSON array of dataset items" { return "expected items array" }
+    "request failed"
+}
+
+priv fn read_failure(result: Result<http.ClientResponse, apify_client.ActorError>, page: bool) -> Option<str> {
+    match result {
+        .Err(error) => .Some(error_reason(error.message))
+        .Ok(response) => {
+            if response.status != 200 { return .Some("HTTP ${response.status}") }
+            let .Ok(envelope) = try response.json<std.json.Value>() else { return .Some("invalid JSON") }
+            let data = envelope.get("data") ?? std.json.Value.Null
+            if page {
+                if !(data.get("items") ?? .Null).is_array() { return .Some("expected items array") }
+                return .None
+            }
+            if (data.get("username") ?? .Null).as_str() is .Some(_) ||
+                (data.get("plan") ?? .Null).is_object() { return .None }
+            .Some("expected user data")
+        }
+    }
+}
+
+priv fn extract_created_id(result: Result<http.ClientResponse, apify_client.ActorError>) -> Result<str, str> {
+    let response = match result {
+        .Err(error) => return .Err(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if response.status != 200 && response.status != 201 { return .Err("HTTP ${response.status}") }
+    let .Ok(envelope) = try response.json<std.json.Value>() else { return .Err("invalid JSON") }
+    let data = envelope.get("data") ?? std.json.Value.Null
+    if !data.is_object() { return .Err("expected data object") }
+    let .Some(id) = (data.get("id") ?? .Null).as_str() else { return .Err("expected storage id") }
+    if id.is_empty() { return .Err("expected storage id") }
+    .Ok(id.clone())
+}
+
+priv fn delete_failure(result: Result<http.ClientResponse, apify_client.ActorError>) -> Option<str> {
+    match result {
+        .Err(error) => .Some(error_reason(error.message))
+        .Ok(response) => if response.status == 204 { .None } else { .Some("expected 204") }
+    }
+}
+
+priv fn report(label: str, reason: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if reason is .Some(detail) {
+        std.sys.Stdio.write_out("FAIL $label $detail\n")?
+        return 1
+    }
+    std.sys.Stdio.write_out("PASS $label\n")?
+    0
+}
+
+priv fn report_skip(label: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("SKIP $label\n")?
+}
+
+priv fn array_has_field(items: std.json.Value, field: str, wanted: str) -> bool {
+    if !items.is_array() { return false }
+    for i in 0..items.len() {
+        let .Ok(entry) = try items.at(i) else { continue }
+        if (entry.get(field) ?? .Null).as_str() == .Some(wanted.clone()) { return true }
+    }
+    false
+}
+
+priv fn verify_dataset_ops(client: apify_client.ApifyClient, id: str) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    let ds = client.dataset(id)
+    let meta = match try ds.get() {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if (meta.get("id") ?? .Null).as_str() != .Some(id.clone()) { return .Some("unexpected metadata") }
+    let row = std.json.object()
+    row.push("probe", .Str("blood"))
+    row.push("n", std.json.Value.from_u64(1))
+    match try ds.push_data(row.finish()) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(_) => {}
+    }
+    let items = match try ds.list_items(0, 10) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if !items.is_array() || items.len() == 0 { return .Some("unexpected item data") }
+    let .Ok(first) = try items.at(0) else { return .Some("unexpected item data") }
+    if (first.get("probe") ?? .Null).as_str() != .Some("blood") ||
+        (first.get("n") ?? .Null).as_u64() != .Some(1) { return .Some("unexpected item data") }
+    .None
+}
+
+priv fn verify_kvs_ops(client: apify_client.ApifyClient, id: str, opts: apify_client.ApiOptions) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    let kvs = client.key_value_store(id)
+    let meta = match try kvs.get() {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if (meta.get("id") ?? .Null).as_str() != .Some(id.clone()) { return .Some("unexpected metadata") }
+    let obj = std.json.object()
+    obj.push("probe", .Str("blood"))
+    obj.push("ok", .Bool(true))
+    match try kvs.set_record("probe-json", obj.finish()) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(_) => {}
+    }
+    let got = match try kvs.get_record("probe-json") {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if (got.get("probe") ?? .Null).as_str() != .Some("blood") ||
+        (got.get("ok") ?? .Null).as_bool() != .Some(true) { return .Some("unexpected record data") }
+
+    let put_opts = apify_client.ApiOptions {
+        timeout_ms: .Some(15000),
+        body: .Bytes { content_type: "text/plain; charset=utf-8", data: text_bytes("hello") },
+    }
+    match try client.key_value_store_record_put(id, "probe-text", put_opts) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(response) => if response.status != 200 && response.status != 201 { return .Some("HTTP ${response.status}") }
+    }
+    match try client.key_value_store_record_get(id, "probe-text", opts) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(response) => {
+            if response.status != 200 { return .Some("HTTP ${response.status}") }
+            let .Ok(body) = try response.text() else { return .Some("unexpected record data") }
+            if body != "hello" { return .Some("unexpected record data") }
+        }
+    }
+    let keys = match try kvs.list_keys(10, .None) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    let key_items = keys.get("items") ?? .Null
+    if !array_has_field(key_items, "key", "probe-json") ||
+        !array_has_field(key_items, "key", "probe-text") { return .Some("expected key in list") }
+    if delete_failure(try client.key_value_store_record_delete(id, "probe-json", opts)) is .Some(err) {
+        return .Some(err)
+    }
+    if delete_failure(try client.key_value_store_record_delete(id, "probe-text", opts)) is .Some(err) {
+        return .Some(err)
+    }
+    .None
+}
+
+priv fn verify_queue_ops(client: apify_client.ApifyClient, id: str) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    let rq = client.request_queue(id)
+    let meta = match try rq.get() {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if (meta.get("id") ?? .Null).as_str() != .Some(id.clone()) { return .Some("unexpected metadata") }
+    let first = match try rq.add_request("https://example.invalid/blood-verify", "blood-verify-1") {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    let .Some(req_id) = (first.get("requestId") ?? .Null).as_str() else { return .Some("expected request id") }
+    if req_id.is_empty() { return .Some("expected request id") }
+    if (first.get("wasAlreadyPresent") ?? .Null).as_bool() != .Some(false) {
+        return .Some("unexpected duplicate flag")
+    }
+    let second = match try rq.add_request("https://example.invalid/blood-verify", "blood-verify-1") {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if (second.get("requestId") ?? .Null).as_str() != .Some(req_id.clone()) { return .Some("expected request id") }
+    if (second.get("wasAlreadyPresent") ?? .Null).as_bool() != .Some(true) {
+        return .Some("unexpected duplicate flag")
+    }
+    let fetched = match try rq.get_request(req_id) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    let .Some(req_obj) = fetched else { return .Some("expected request in queue") }
+    if (req_obj.get("uniqueKey") ?? .Null).as_str() != .Some("blood-verify-1") {
+        return .Some("expected request in queue")
+    }
+    let head = match try rq.head(10) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if !array_has_field(head.get("items") ?? .Null, "id", req_id) { return .Some("expected request in queue") }
+    let listed = match try rq.list_requests(10, .None) {
+        .Err(error) => return .Some(error_reason(error.message))
+        .Ok(value) => value
+    }
+    if !array_has_field(listed.get("items") ?? .Null, "id", req_id) { return .Some("expected request in queue") }
+    .None
+}
+
+priv fn run_writes(client: apify_client.ApifyClient) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let suffix = hex_suffix()
+    let opts = apify_client.ApiOptions { timeout_ms: .Some(15000) }
+    let failures: u8 = 0
+
+    let ds_create = apify_client.ApiOptions {
+        timeout_ms: .Some(15000), query: [("name", "blood-live-verify-ds-$suffix")]
+    }
+    match extract_created_id(try client.datasets_post(ds_create)) {
+        .Err(err) => {
+            failures += report("write_dataset", .Some(err))?
+            report_skip("cleanup_dataset")?
+        }
+        .Ok(id) => {
+            failures += report("write_dataset", verify_dataset_ops(client, id))?
+            failures += report("cleanup_dataset", delete_failure(try client.dataset_delete(id, opts)))?
+        }
+    }
+
+    let kv_create = apify_client.ApiOptions {
+        timeout_ms: .Some(15000), query: [("name", "blood-live-verify-kv-$suffix")]
+    }
+    match extract_created_id(try client.key_value_stores_post(kv_create)) {
+        .Err(err) => {
+            failures += report("write_kvs", .Some(err))?
+            report_skip("cleanup_kvs")?
+        }
+        .Ok(id) => {
+            failures += report("write_kvs", verify_kvs_ops(client, id, opts))?
+            failures += report("cleanup_kvs", delete_failure(try client.key_value_store_delete(id, opts)))?
+        }
+    }
+
+    let rq_create = apify_client.ApiOptions {
+        timeout_ms: .Some(15000), query: [("name", "blood-live-verify-rq-$suffix")]
+    }
+    match extract_created_id(try client.request_queues_post(rq_create)) {
+        .Err(err) => {
+            failures += report("write_queue", .Some(err))?
+            report_skip("cleanup_queue")?
+        }
+        .Ok(id) => {
+            failures += report("write_queue", verify_queue_ops(client, id))?
+            failures += report("cleanup_queue", delete_failure(try client.request_queue_delete(id, opts)))?
+        }
+    }
+
+    failures
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup } {
+        let .Ok(client) = try api() else { return 2 }
+        let user = apify_client.ApiOptions { timeout_ms: .Some(15000) }
+        let page = apify_client.ApiOptions { timeout_ms: .Some(15000), query: [("limit", "1")] }
+        let search = apify_client.ApiOptions {
+            timeout_ms: .Some(15000), query: [("search", "crawler"), ("limit", "1")]
+        }
+        let failures = report("read_user", read_failure(try client.users_me_get(user), false))?
+        failures += report("read_actors", read_failure(try client.actors_get(page), true))?
+        failures += report("read_store", read_failure(try client.store_get(search), true))?
+        failures += report("read_datasets", read_failure(try client.datasets_get(page), true))?
+        failures += report("read_kvs", read_failure(try client.key_value_stores_get(page), true))?
+        failures += report("read_queues", read_failure(try client.request_queues_get(page), true))?
+        failures += report("read_runs", read_failure(try client.actor_runs_get(page), true))?
+        failures += report("read_builds", read_failure(try client.actor_builds_get(page), true))?
+        failures += report("read_webhooks", read_failure(try client.webhooks_get(page), true))?
+        failures += report("read_tasks", read_failure(try client.actor_tasks_get(page), true))?
+        failures += report("read_schedules", read_failure(try client.schedules_get(page), true))?
+
+        if (std.os.env("LIVE_VERIFY_WRITE") ?? "") == "1" {
+            failures += run_writes(client)?
+        }
+        if failures > 0 { return 1 }
+        0
+    }
+}

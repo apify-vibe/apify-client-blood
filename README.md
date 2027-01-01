@@ -151,6 +151,17 @@ account, lists Actors, searches Apify Store for `crawler` and lists datasets.
 Each list requests one result. Expect one `PASS` or `FAIL` per call and a
 nonzero exit code if any check fails. The script omits response bodies.
 
+For broader coverage, run `scripts/live-verify.sh` with `APIFY_TOKEN` in the
+environment. By default it runs eleven read-only `limit=1` GET checks across
+account info, Actors, Store, datasets, key-value stores, request queues, runs,
+builds, webhooks, tasks and schedules. Pass `--write` to also run ephemeral
+create, read, write and delete checks on one dataset, one key-value store
+(JSON and `text/plain` bytes records) and one request queue (including
+duplicate detection), named `blood-live-verify-*`. Cleanup DELETE calls run
+unconditionally even if an intermediate check fails. No Actor runs, builds or
+external webhooks are started, and stdout contains only redacted `PASS`,
+`SKIP` or `FAIL` lines.
+
 The [Apify API v2 reference](https://docs.apify.com/api/v2) defines the HTTP
 operations. The [Rust client](https://github.com/apify/apify-client-rust)
 informed the resource design. See [NOTICE](NOTICE) and [LICENSE](LICENSE).
