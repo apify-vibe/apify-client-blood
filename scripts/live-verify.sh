@@ -51,10 +51,14 @@ for label in "${read_labels[@]}"; do
     pattern+="(PASS $label|FAIL $label ($reason))"
 done
 if [[ $write_mode == 1 ]]; then
-    for pair in "write_dataset cleanup_dataset" "write_kvs cleanup_kvs" "write_queue cleanup_queue"; do
-        read -r write_label cleanup_label <<< "$pair"
+    for spec in \
+        "write_dataset cleanup_dataset blood-live-verify-ds-[0-9a-f]{16}" \
+        "write_kvs cleanup_kvs blood-live-verify-kv-[0-9a-f]{16}" \
+        "write_queue cleanup_queue blood-live-verify-rq-[0-9a-f]{16}"
+    do
+        read -r write_label cleanup_label name_re <<< "$spec"
         pattern+=$'\n'"(PASS $write_label|FAIL $write_label ($reason))"
-        pattern+=$'\n'"(PASS $cleanup_label|SKIP $cleanup_label|FAIL $cleanup_label ($reason))"
+        pattern+=$'\n'"(PASS $cleanup_label|SKIP $cleanup_label $name_re|FAIL $cleanup_label ($reason) $name_re)"
     done
 fi
 if [[ ! $output =~ $pattern$ ]]; then

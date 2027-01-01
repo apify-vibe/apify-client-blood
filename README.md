@@ -158,8 +158,12 @@ builds, webhooks, tasks and schedules. Pass `--write` to also run ephemeral
 create, read, write and delete checks on one dataset, one key-value store
 (JSON and `text/plain` bytes records) and one request queue (including
 duplicate detection), named `blood-live-verify-*`. Cleanup DELETE calls run
-unconditionally even if an intermediate check fails. No Actor runs, builds or
-external webhooks are started, and stdout contains only redacted `PASS`,
+unconditionally even if an intermediate check fails; if a create call fails
+with an unclear outcome (timeout, 5xx or unreadable response), the runner
+repeats the named POST once to find and delete any created storage. Clear 4xx
+create refusals report `SKIP`, and any skipped or failed cleanup prints only
+the generated random storage name so it can be audited. No Actor runs, builds
+or external webhooks are started, and stdout contains only redacted `PASS`,
 `SKIP` or `FAIL` lines.
 
 The [Apify API v2 reference](https://docs.apify.com/api/v2) defines the HTTP

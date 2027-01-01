@@ -38,15 +38,20 @@ NAME_RE = re.compile(r"^blood-live-verify-(ds|kv|rq)-[0-9a-f]{16}$")
 
 
 class MockApify:
-    """Stateful loopback Apify API v2 mock with injectable mid-run faults."""
+    """Stateful loopback Apify API v2 mock with injectable mid-run, create, and delete faults."""
 
-    def __init__(self, read_overrides=None, fail_on=None):
+    def __init__(self, read_overrides=None, fail_on=None, create_and_fault=None, empty_once=None):
         self.read_overrides = dict(read_overrides or {})
         self.fail_on = dict(fail_on or {})
+        # Maps create path -> (status_or_None, body) to return AFTER storing the named resource once.
+        self.create_and_fault = dict(create_and_fault or {})
+        # Set of (method, path_suffix) that return an empty list on their first call to simulate eventual consistency.
+        self.empty_once = set(empty_once or ())
         self.requests = []
         self.datasets = {}
         self.kvs = {}
         self.queues = {}
+        self.by_name = {"datasets": {}, "kvs": {}, "queues": {}}
         self.deleted = {"datasets": [], "kvs": [], "queues": []}
         self.created_names = []
         self._seq = 0
@@ -54,6 +59,16 @@ class MockApify:
     def _next_id(self, prefix):
         self._seq += 1
         return f"{prefix}-secret-id-{self._seq}"
+
+    def _get_or_create(self, kind, prefix, store, name, init_fn):
+        if name in self.by_name[kind]:
+            existing_id = self.by_name[kind][name]
+            return 200, existing_id
+        self.created_names.append(name)
+        new_id = self._next_id(prefix)
+        store[new_id] = init_fn(new_id, name)
+        self.by_name[kind][name] = new_id
+        return 201, new_id
 
     def handle(self, method, raw_path, headers, body):
         self.requests.append((method, raw_path, "Authorization" in headers))
@@ -78,10 +93,14 @@ class MockApify:
         if method == "POST" and path == "/v2/datasets":
             name = (query.get("name") or [""])[0]
             assert NAME_RE.match(name), f"bad dataset name: {name!r}"
-            self.created_names.append(name)
-            ds_id = self._next_id("ds")
-            self.datasets[ds_id] = {"id": ds_id, "name": name, "items": []}
-            return 201, "application/json", json.dumps({"data": {"id": ds_id, "name": name}}).encode()
+            status, ds_id = self._get_or_create(
+                "datasets", "ds", self.datasets, name,
+                lambda i, n: {"id": i, "name": n, "items": []},
+            )
+            if path in self.create_and_fault:
+                fault_status, fault_body = self.create_and_fault.pop(path)
+                return fault_status, "application/json", fault_body
+            return status, "application/json", json.dumps({"data": {"id": ds_id, "name": name}}).encode()
         if path.startswith("/v2/datasets/"):
             parts = path.split("/")
             ds_id = parts[3]
@@ -90,7 +109,9 @@ class MockApify:
             if len(parts) == 4 and method == "GET":
                 return 200, "application/json", json.dumps({"data": {"id": ds_id}}).encode()
             if len(parts) == 4 and method == "DELETE":
+                name = self.datasets[ds_id]["name"]
                 del self.datasets[ds_id]
+                self.by_name["datasets"].pop(name, None)
                 self.deleted["datasets"].append(ds_id)
                 return 204, "application/json", b""
             if len(parts) == 5 and parts[4] == "items" and method == "POST":
@@ -101,16 +122,23 @@ class MockApify:
                     self.datasets[ds_id]["items"].append(item)
                 return 201, "application/json", b""
             if len(parts) == 5 and parts[4] == "items" and method == "GET":
+                if ("GET", "dataset_items") in self.empty_once:
+                    self.empty_once.remove(("GET", "dataset_items"))
+                    return 200, "application/json", b"[]"
                 return 200, "application/json", json.dumps(self.datasets[ds_id]["items"]).encode()
 
         # KVS create / get / keys / records / delete
         if method == "POST" and path == "/v2/key-value-stores":
             name = (query.get("name") or [""])[0]
             assert NAME_RE.match(name), f"bad kvs name: {name!r}"
-            self.created_names.append(name)
-            kv_id = self._next_id("kv")
-            self.kvs[kv_id] = {"id": kv_id, "name": name, "records": {}}
-            return 201, "application/json", json.dumps({"data": {"id": kv_id, "name": name}}).encode()
+            status, kv_id = self._get_or_create(
+                "kvs", "kv", self.kvs, name,
+                lambda i, n: {"id": i, "name": n, "records": {}},
+            )
+            if path in self.create_and_fault:
+                fault_status, fault_body = self.create_and_fault.pop(path)
+                return fault_status, "application/json", fault_body
+            return status, "application/json", json.dumps({"data": {"id": kv_id, "name": name}}).encode()
         if path.startswith("/v2/key-value-stores/"):
             parts = path.split("/")
             kv_id = parts[3]
@@ -119,10 +147,15 @@ class MockApify:
             if len(parts) == 4 and method == "GET":
                 return 200, "application/json", json.dumps({"data": {"id": kv_id}}).encode()
             if len(parts) == 4 and method == "DELETE":
+                name = self.kvs[kv_id]["name"]
                 del self.kvs[kv_id]
+                self.by_name["kvs"].pop(name, None)
                 self.deleted["kvs"].append(kv_id)
                 return 204, "application/json", b""
             if len(parts) == 5 and parts[4] == "keys" and method == "GET":
+                if ("GET", "kvs_keys") in self.empty_once:
+                    self.empty_once.remove(("GET", "kvs_keys"))
+                    return 200, "application/json", b'{"data":{"items":[]}}'
                 items = [{"key": k, "size": len(v[1])} for k, v in sorted(self.kvs[kv_id]["records"].items())]
                 return 200, "application/json", json.dumps({"data": {"items": items}}).encode()
             if len(parts) == 6 and parts[4] == "records":
@@ -144,10 +177,14 @@ class MockApify:
         if method == "POST" and path == "/v2/request-queues":
             name = (query.get("name") or [""])[0]
             assert NAME_RE.match(name), f"bad queue name: {name!r}"
-            self.created_names.append(name)
-            rq_id = self._next_id("rq")
-            self.queues[rq_id] = {"id": rq_id, "name": name, "by_key": {}, "by_id": {}}
-            return 201, "application/json", json.dumps({"data": {"id": rq_id, "name": name}}).encode()
+            status, rq_id = self._get_or_create(
+                "queues", "rq", self.queues, name,
+                lambda i, n: {"id": i, "name": n, "by_key": {}, "by_id": {}},
+            )
+            if path in self.create_and_fault:
+                fault_status, fault_body = self.create_and_fault.pop(path)
+                return fault_status, "application/json", fault_body
+            return status, "application/json", json.dumps({"data": {"id": rq_id, "name": name}}).encode()
         if path.startswith("/v2/request-queues/"):
             parts = path.split("/")
             rq_id = parts[3]
@@ -157,7 +194,9 @@ class MockApify:
             if len(parts) == 4 and method == "GET":
                 return 200, "application/json", json.dumps({"data": {"id": rq_id}}).encode()
             if len(parts) == 4 and method == "DELETE":
+                name = self.queues[rq_id]["name"]
                 del self.queues[rq_id]
+                self.by_name["queues"].pop(name, None)
                 self.deleted["queues"].append(rq_id)
                 return 204, "application/json", b""
             if len(parts) == 5 and parts[4] == "requests" and method == "POST":
@@ -175,6 +214,10 @@ class MockApify:
                     "data": {"requestId": req_id, "wasAlreadyPresent": present, "wasAlreadyHandled": False}
                 }).encode()
             if len(parts) == 5 and parts[4] in ("head", "requests") and method == "GET":
+                tag = f"queue_{parts[4]}"
+                if ("GET", tag) in self.empty_once:
+                    self.empty_once.remove(("GET", tag))
+                    return 200, "application/json", b'{"data":{"items":[]}}'
                 return 200, "application/json", json.dumps({"data": {"items": list(q["by_id"].values())}}).encode()
             if len(parts) == 6 and parts[4] == "requests" and method == "GET":
                 req_id = parts[5]
@@ -284,12 +327,16 @@ exec live-verify
         assert res.stdout == expected, res.stdout
         assert "secret" not in res.stdout and "offline-marker" not in res.stdout
 
-        # 4. Full --write happy path: 3 ephemeral storages created, verified, and deleted.
-        current_mock = MockApify()
+        # 4. Full --write happy path with simulated eventual consistency on first read of lists.
+        current_mock = MockApify(empty_once={
+            ("GET", "dataset_items"), ("GET", "kvs_keys"),
+            ("GET", "queue_head"), ("GET", "queue_requests"),
+        })
         res = run("--write")
         assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
         assert res.stdout == PASS_ALL, res.stdout
         assert res.stderr == "+ set +x\n"
+        assert not current_mock.empty_once
         assert len(current_mock.created_names) == 3
         assert len(set(current_mock.created_names)) == 3
         assert not current_mock.datasets and not current_mock.kvs and not current_mock.queues
@@ -322,30 +369,67 @@ exec live-verify
         }
         assert "secret" not in res.stdout
 
-        # 6. Create failure reports FAIL write_* + SKIP cleanup_* and sends no DELETE.
-        current_mock = MockApify(fail_on={
-            ("POST", "/v2/datasets"): (403, b'{"error":"secret-403"}'),
+        # 6. Unclear create outcomes (truncated body, 500, invalid JSON after creating storage):
+        #    MUST repeat POST with the same name and DELETE the returned storage ID.
+        current_mock = MockApify(create_and_fault={
+            "/v2/datasets": (None, b""),
+            "/v2/key-value-stores": (500, b'{"error":"secret-create-500"}'),
+            "/v2/request-queues": (200, b"not-json-secret"),
         })
         res = run("--write")
-        assert res.returncode == 1
-        assert "FAIL write_dataset HTTP 403\nSKIP cleanup_dataset\n" in res.stdout, res.stdout
-        assert "PASS write_kvs\nPASS cleanup_kvs\nPASS write_queue\nPASS cleanup_queue\n" in res.stdout
+        assert res.returncode == 1, (res.returncode, res.stdout, res.stderr)
+        expected_unclear = (
+            PASS_READS
+            + "FAIL write_dataset request failed\nPASS cleanup_dataset\n"
+            + "FAIL write_kvs HTTP 500\nPASS cleanup_kvs\n"
+            + "FAIL write_queue invalid JSON\nPASS cleanup_queue\n"
+        )
+        assert res.stdout == expected_unclear, res.stdout
+        assert not current_mock.datasets and not current_mock.kvs and not current_mock.queues
+        assert current_mock.deleted == {
+            "datasets": ["ds-secret-id-1"],
+            "kvs": ["kv-secret-id-2"],
+            "queues": ["rq-secret-id-3"],
+        }
+        assert "secret" not in res.stdout
+
+        # 7. Clear 403 refusal reports SKIP cleanup with the generated random name and sends no DELETE.
+        #    DELETE returning 500 reports FAIL cleanup with the generated random name and exits 1.
+        current_mock = MockApify(fail_on={
+            ("POST", "/v2/datasets"): (403, b'{"error":"secret-403"}'),
+            ("DELETE", "/v2/key-value-stores/kv-secret-id-1"): (500, b'{"error":"secret-del-500"}'),
+        })
+        res = run("--write")
+        assert res.returncode == 1, (res.returncode, res.stdout, res.stderr)
+        lines = res.stdout.splitlines()
+        assert lines[11] == "FAIL write_dataset HTTP 403"
+        assert re.fullmatch(r"SKIP cleanup_dataset blood-live-verify-ds-[0-9a-f]{16}", lines[12]), lines[12]
+        assert lines[13] == "PASS write_kvs"
+        kv_name = current_mock.created_names[0]
+        assert lines[14] == f"FAIL cleanup_kvs HTTP 500 {kv_name}", (lines[14], kv_name)
+        assert lines[15] == "PASS write_queue"
+        assert lines[16] == "PASS cleanup_queue"
         assert not current_mock.deleted["datasets"]
-        assert len(current_mock.deleted["kvs"]) == 1 and len(current_mock.deleted["queues"]) == 1
+        assert not current_mock.deleted["kvs"]
+        assert len(current_mock.deleted["queues"]) == 1
+        assert "secret" not in res.stdout
 
         server.shutdown()
         thread.join()
 
-    # 7. Fail-closed output validation rejects leaked secrets or malformed lines.
-    for bad_line in [
-        "FAIL read_user",
-        "FAIL read_user HTTP 401 offline-marker",
-        "PASS read_user hidden-body",
-        "FAIL read_user invalid JSON\noffline-marker",
+    # 8. Fail-closed output validation rejects leaked secrets or malformed names.
+    for args, base, target, bad_line in [
+        ((), PASS_READS, "PASS read_user", "FAIL read_user"),
+        ((), PASS_READS, "PASS read_user", "FAIL read_user HTTP 401 offline-marker"),
+        ((), PASS_READS, "PASS read_user", "PASS read_user hidden-body"),
+        ((), PASS_READS, "PASS read_user", "FAIL read_user invalid JSON\noffline-marker"),
+        (("--write",), PASS_ALL, "PASS cleanup_dataset", "FAIL cleanup_dataset HTTP 500 offline-marker"),
+        (("--write",), PASS_ALL, "PASS cleanup_dataset", "SKIP cleanup_dataset"),
+        (("--write",), PASS_ALL, "PASS cleanup_kvs", "FAIL cleanup_kvs HTTP 500 blood-live-verify-ds-0123456789abcdef"),
     ]:
-        env["FAKE_REPORT"] = PASS_READS.replace("PASS read_user", bad_line)
-        invalid = run()
-        assert invalid.returncode == 2 and not invalid.stdout
+        env["FAKE_REPORT"] = base.replace(target, bad_line)
+        invalid = run(*args)
+        assert invalid.returncode == 2 and not invalid.stdout, (bad_line, invalid.returncode, invalid.stdout)
         assert invalid.stderr == "+ set +x\nVerify runner failed before producing a complete report.\n"
 
-print("OK: live verify, 11 reads, 3 ephemeral write+cleanup lifecycles, unconditional DELETE on 500, redacted output")
+print("OK: live verify, 11 reads, 3 ephemeral write+cleanup lifecycles, unclear-create recovery, DELETE 500 reporting, redacted output")
