@@ -37,5 +37,9 @@ COPY --chown=blood:blood workspace.blood package.lock ./
 COPY --chown=blood:blood client/package.blood ./client/
 RUN blood pkg fetch
 FROM toolchain
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \
+    && rm -rf /var/lib/apt/lists/*
+USER blood
 COPY --from=dependencies --chown=blood:blood /opt/blood/pkgs /opt/blood/pkgs
 WORKDIR /work

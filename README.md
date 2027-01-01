@@ -4,6 +4,30 @@ This unofficial client manages Actor runs, builds, webhooks and storage
 through Apify API v2. BLOOD is pre-alpha and its TLS
 implementation is unaudited. Keep this experiment off production traffic.
 
+## Call any API endpoint
+
+The [coverage table](docs/coverage.md) lists all 243 operations in the pinned
+Apify OpenAPI v2 schema. Call the method on `ApifyClient` with the arguments
+shown, followed by optional `ApiOptions`. Each returns an `http.ClientResponse`
+with status, headers and body bytes. Decode JSON with
+`response.json<std.json.Value>()?` to keep the full envelope.
+
+```blood
+let client = apify_client.ApifyClient.loopback(8080)
+let query = apify_client.ApiOptions { query: [("limit", "10"), ("desc", "1")] }
+let page = client.actor_tasks_get(query)?
+let input = apify_client.ApiOptions { body: .Json(std.json.Value.Null) }
+let record = client.key_value_store_record_put("kv", "key with spaces", input)?
+```
+
+Pass unescaped path segments and query pairs. The client encodes them.
+Use `u64` for `lock_secs` and strings for the other positional arguments.
+Supply a body for operations that require one. Use `.Bytes { content_type, data }`
+for binary uploads, with optional `content_encoding` for compressed data.
+Set `timeout_ms` and `max_response_bytes` in the options to override HTTP defaults.
+Responses are buffered. Record downloads may return a 302 with a Location
+header. The client leaves that URL for the caller to handle.
+
 ## Use the default storages
 
 The example uses a local stub on port 8080. It reads a JSON object and
@@ -25,8 +49,9 @@ before the corresponding `APIFY_DEFAULT_*` names. IDs and record keys accept
 ASCII letters, digits, underscores and hyphens.
 
 Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
-Loopback clients use no credentials. Requests reject redirects and non-2xx
-responses. Errors omit server response bodies. The client does not retry writes.
+Loopback clients use no credentials. Requests reject non-2xx responses except
+for the explicit record downloads above. Errors omit server response bodies.
+The client does not retry writes.
 
 ## Choose a storage by ID or name
 
@@ -95,6 +120,14 @@ Use a fresh key for each new batch.
 Run `CONTAINER_ENGINE=podman scripts/test.sh` from this directory. The first
 image build fetches the pinned compiler and dependencies. Test containers
 have no external network access and require no account or credentials.
+
+The suite runs `python3 scripts/openapi.py --check` before compilation.
+It checks the schema digest, each public operation and the generated tests
+and coverage table. To update the pin, review the new schema, replace
+`spec/openapi.json`, update `PIN` in the generator and run
+`python3 scripts/openapi.py` in the build container. To repeat the peer
+comparison, pass `--check --peers JS_ROOT PY_ROOT` with the two source
+directories at the revisions in the coverage table.
 
 The [Apify API v2 reference](https://docs.apify.com/api/v2) defines the HTTP
 operations. The [Rust client](https://github.com/apify/apify-client-rust)

@@ -44,7 +44,7 @@ pub fn ApifyClient.loopback(port: u16) -> ApifyClient {
     ApifyClient { origin: "http://127.0.0.1:$port", credential: .None, dataset: "ds", store: "kv", queue: "rq" }
 }
 
-priv fn api_call(client: ApifyClient, move request: http.ClientRequest) -> http.ClientResponse
+priv fn api_call(client: ApifyClient, move request: http.ClientRequest, record_redirect: bool = false) -> http.ClientResponse
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }
 {
@@ -60,6 +60,8 @@ priv fn api_call(client: ApifyClient, move request: http.ClientRequest) -> http.
         let response = http.Client.execute(request) catch {
             _ => fail ActorError { message: "Apify API request failed" }
         }
+        // The OpenAPI record endpoints can return a download URL. Never follow it here.
+        if record_redirect && response.status == 302 { return response }
         if !response.is_ok() { fail ActorError { message: "Apify API returned HTTP ${response.status}" } }
         response
     }

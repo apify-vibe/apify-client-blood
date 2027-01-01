@@ -8,3 +8,9 @@ https://github.com/apify/apify-client-rust
 Used as a reference for API resources and storage operations.
 
 No Rust source code is included.
+
+Apify API OpenAPI schema (Apache License 2.0)
+https://docs.apify.com/api/openapi.json
+The pinned schema in spec/openapi.json supplies the operation definitions.
+The JavaScript and Python client sources listed in docs/coverage.md were
+used to check the operation and resource names.

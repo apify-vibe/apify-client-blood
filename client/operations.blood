@@ -1,0 +1,81 @@
+namespace apify_client
+
+/// Empty means no body. Json(.Null) sends the JSON literal null.
+pub enum ApiBody {
+    Empty
+    Json(std.json.Value)
+    Bytes { content_type: str, data: Vec<u8> }
+}
+
+/// Optional query parameters use their API spellings and values before URL encoding.
+/// For Content-Encoding, compress the bytes before passing them to the client.
+pub struct ApiOptions {
+    pub query: Vec<(str, str)> = []
+    pub body: ApiBody = .Empty
+    pub content_encoding: Option<str> = .None
+    pub timeout_ms: Option<u64> = .None
+    pub max_response_bytes: Option<u64> = .None
+}
+
+/// Only resource IDs may use the owner/name shorthand. A slash in a key is data.
+priv fn path_part(value: str, named: bool = false) -> str fails { ActorError } {
+    if value.is_empty() || value == "." || value == ".." {
+        fail ActorError { message: "Invalid API path segment" }
+    }
+    if named && value.contains("/") { return resource_id(value)? }
+    query_value(value)
+}
+
+priv fn operation(
+    client: ApifyClient, method: http.Method, path: str, options: ApiOptions,
+    required: Option<(str, str)> = .None, idempotency_key: Option<str> = .None,
+    body_required: bool = false, record_redirect: bool = false,
+) -> http.ClientResponse
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let url = "${client.origin}$path"
+    if required is .Some((name, value)) {
+        if value.trim().is_empty() { fail ActorError { message: "Missing required API parameter" } }
+        url.push("?$name=${query_value(value)}")
+    }
+    for (name, value) in options.query {
+        if name.is_empty() || std.text.ascii_lower_str(name) == "token" {
+            fail ActorError { message: "Invalid API query name" }
+        }
+        if required is .Some((reserved, _)) && reserved == name {
+            fail ActorError { message: "Duplicate required API parameter" }
+        }
+        url.push(if url.contains("?") { "&" } else { "?" })
+        url.push("${query_value(name)}=${query_value(value)}")
+    }
+    let request = http.ClientRequest.new(method, url)
+    if options.timeout_ms is .Some(ms) { request.timeout = http.ClientTimeout { total_ms: ms } }
+    if options.max_response_bytes is .Some(size) { request.max_response_bytes = size }
+    if idempotency_key is .Some(key) {
+        if key.trim().is_empty() { fail ActorError { message: "Missing idempotency key" } }
+        request.headers.set("Idempotency-Key", key) catch {
+            _ => fail ActorError { message: "Invalid idempotency key" }
+        }
+    }
+    if method == .Get || method == .Head {
+        if !(options.body is .Empty) { fail ActorError { message: "Unexpected request body" } }
+    }
+    match options.body {
+        .Empty => if body_required { fail ActorError { message: "Missing request body" } }
+        .Json(value) => request.body = .Json { data: std.json.encode(value) }
+        .Bytes { content_type, data } => {
+            if content_type.trim().is_empty() { fail ActorError { message: "Missing content type" } }
+            request.headers.set("Content-Type", content_type) catch {
+                _ => fail ActorError { message: "Invalid content type" }
+            }
+            request.body = .Bytes { data: data.clone() }
+        }
+    }
+    if options.content_encoding is .Some(encoding) {
+        request.headers.set("Content-Encoding", encoding) catch {
+            _ => fail ActorError { message: "Invalid content encoding" }
+        }
+    }
+    api_call(client, move request, record_redirect)?
+}
