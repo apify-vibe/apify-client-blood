@@ -1,0 +1,16 @@
+{
+    "actorSpecification": 1,
+    "name": "apify-client-blood",
+    "title": "BLOOD Client Text Metrics",
+    "description": "Measure a text in bytes and lines. The BLOOD API client saves one dataset row and a copy in the OUTPUT record.",
+    "version": "0.1",
+    "meta": {
+        "generatedBy": "Codex GPT-6"
+    },
+    "input": "./input_schema.json",
+    "output": "./output_schema.json",
+    "storages": {
+        "dataset": "./dataset_schema.json"
+    },
+    "dockerfile": "./Dockerfile"
+}

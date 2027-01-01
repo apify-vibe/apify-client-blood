@@ -1,0 +1,53 @@
+namespace example
+
+@derive(std.Json)
+priv struct Input {
+    text: str
+}
+
+/// The loopback fixture never receives credentials and can't override a platform run.
+priv fn api() -> apify_client.ApifyClient needs { std.sys.Env } fails { apify_client.ActorError } {
+    let home = std.os.env("APIFY_IS_AT_HOME") ?? "0"
+    if home == "1" || home == "true" { return apify_client.ApifyClient.platform()? }
+    let origin = std.os.env("EXAMPLE_LOOPBACK") ?? ""
+    let .Ok(url) = try std.url.parse(origin) else {
+        fail apify_client.ActorError { message: "Local runs require the loopback fixture" }
+    }
+    if url.port is .Some(port) && origin == "http://127.0.0.1:$port" {
+        return apify_client.ApifyClient.loopback(port)
+    }
+    fail apify_client.ActorError { message: "Expected a loopback origin" }
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { apify_client.ActorError }
+{
+    let client = api()?
+    let key = std.os.env("ACTOR_INPUT_KEY") ?? (std.os.env("APIFY_INPUT_KEY") ?? "INPUT")
+    let raw = client.get_record(key)?
+    let input = std.json.decode<Input>(raw.encode()) catch {
+        _ => fail apify_client.ActorError { message: "Expected a text field" }
+    }
+    if input.text.trim().is_empty() || input.text.len() > 4096 {
+        fail apify_client.ActorError { message: "Expected nonblank text up to 4096 UTF-8 bytes" }
+    }
+    let lines: u64 = 0
+    for _ in input.text.lines() { lines += 1 }
+    let row = std.json.object()
+    row.push("lines", std.json.Value.from_u64(lines))
+    row.push("bytes", std.json.Value.from_u64(input.text.len()))
+    let summary = row.finish()
+    client.push_data(summary)?
+    client.set_record("OUTPUT", summary)?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup } {
+        if (try run()) is .Err(error) {
+            std.sys.Stdio.eprintln(error.message)
+            return 1
+        }
+        std.sys.Stdio.write_out("Saved text metrics to the dataset and OUTPUT\n")?
+        0
+    }
+}

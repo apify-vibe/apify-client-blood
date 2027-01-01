@@ -35,6 +35,7 @@ USER blood
 WORKDIR /opt/blood/deps
 COPY --chown=blood:blood workspace.blood package.lock ./
 COPY --chown=blood:blood client/package.blood ./client/
+COPY --chown=blood:blood .actor/package.blood ./.actor/
 RUN blood pkg fetch
 FROM toolchain
 COPY --from=dependencies --chown=blood:blood /opt/blood/pkgs /opt/blood/pkgs
