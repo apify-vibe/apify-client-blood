@@ -1,0 +1,74 @@
+namespace apify_client.tests
+
+priv fn storage_calls(client: apify_client.ApifyClient)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { apify_client.ActorError }
+{
+    let input = client.get_record("INPUT")?
+    client.push_data(input)?
+    client.set_record("OUTPUT", input)?
+    client.add_request("https://example.org/", "example")?
+}
+
+priv fn storage_plan() -> Vec<Exchange> {
+    let record = r#"{"ok":true}"#
+    [
+        Exchange { line: "GET /v2/key-value-stores/kv/records/INPUT", body: record.clone() },
+        Exchange { line: "POST /v2/datasets/ds/items", input: record.clone(), status: "201 Created" },
+        Exchange { line: "PUT /v2/key-value-stores/kv/records/OUTPUT", input: record, status: "201 Created" },
+        Exchange {
+            line: "POST /v2/request-queues/rq/requests", status: "201 Created",
+            input: r#"{"url":"https://example.org/","uniqueKey":"example"}"#
+        },
+    ]
+}
+
+@timeout(ms: 20000)
+test "read input, push data, write output and enqueue over loopback without credentials" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let message = against_stub(storage_plan()) { client => try storage_calls(client) }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 20000)
+test "HTTP errors and redirects stop every storage operation without replay or response leakage" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        for status in ["500 Internal Server Error", "302 Found", "307 Temporary Redirect"] {
+            for i in 0..4 {
+                let plan = storage_plan()
+                plan.truncate(i + 1)
+                plan[i].status = status.clone()
+                plan[i].body = r#"{"error":"unpublished details"}"#
+                if status.starts_with("3") { plan[i].headers = "Location: /redirected\r\n" }
+                let message = against_stub(plan) { client => try storage_calls(client) }?
+                assert message == "Apify API returned HTTP ${status[0..3]}"
+            }
+        }
+    }
+}
+
+@timeout(ms: 10000)
+test "invalid JSON in an otherwise successful input record stops the workflow" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = storage_plan()
+        plan.truncate(1)
+        plan[0].body = "{"
+        let message = against_stub(plan) { client => try storage_calls(client) }?
+        assert message == "Expected a JSON record"
+    }
+}
+
+test "no platform configuration or invalid storage key can issue a request" {
+    provide { std.sys.Env.Empty, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        assert (try apify_client.ApifyClient.platform()) is .Err(_)
+        for key in ["../other", "x?y", "x#y", "x%2Fy"] {
+            let message = against_stub([]) { client => try client.set_record(key, std.json.Value.Null) }?
+            assert message == "Invalid storage ID or key"
+        }
+    }
+}

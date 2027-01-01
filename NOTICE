@@ -1,0 +1,10 @@
+Apify API client in BLOOD
+
+This unofficial package started in Crawlee in BLOOD (Apache License 2.0).
+https://github.com/apify-vibe/crawlee-blood
+
+Apify API client for Rust (Apache License 2.0)
+https://github.com/apify/apify-client-rust
+Used as a reference for API resources and storage operations.
+
+No Rust source code is included.
