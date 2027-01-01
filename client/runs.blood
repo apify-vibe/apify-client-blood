@@ -1,0 +1,79 @@
+namespace apify_client
+
+/// Actor and storage APIs accept a plain ID or an owner and name joined by a tilde.
+priv fn resource_id(id: str) -> str fails { ActorError } {
+    let parts = id.replace("/", "~").split("~")
+    if parts.len() == 1 { return storage_segment(id)? }
+    if parts.len() != 2 { fail ActorError { message: "Invalid resource ID" } }
+    let owner = storage_segment(parts[0])?
+    let name = storage_segment(parts[1])?
+    "$owner~$name"
+}
+
+priv fn query_value(value: str) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded, value)
+    encoded
+}
+
+/// Most v2 endpoints wrap the resource in a data object. Records, items and logs do not.
+priv fn resource_data(client: ApifyClient, move request: http.ClientRequest) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let response = api_call(client, move request)?
+    let .Ok(envelope) = try response.json<std.json.Value>() else {
+        fail ActorError { message: "Expected a JSON response" }
+    }
+    let data = envelope.get("data") ?? std.json.Value.Null
+    if !data.is_object() { fail ActorError { message: "Expected a data object" } }
+    data
+}
+
+/// Submit a single charge. The caller must enforce the budget and supply a unique key per event batch.
+pub fn ApifyClient.charge(
+    client: ApifyClient, run_id: str, event_name: str, count: u64,
+    idempotency_key: str, request_id: Option<str> = .None,
+)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run_id)?
+    if event_name.trim().is_empty() || count == 0 || idempotency_key.trim().is_empty() {
+        fail ActorError { message: "Expected an event, positive count and idempotency key" }
+    }
+    let body = std.json.object()
+    body.push("eventName", .Str(event_name.clone()))
+    body.push("count", std.json.Value.from_u64(count))
+    if request_id is .Some(value) {
+        if value.trim().is_empty() { fail ActorError { message: "Missing request ID" } }
+        body.push("requestId", .Str(value.clone()))
+    }
+    let req = http.ClientRequest.post("${client.origin}/v2/actor-runs/$id/charge")
+    let keyed = req.with_header("Idempotency-Key", idempotency_key) catch {
+        _ => fail ActorError { message: "Invalid idempotency key" }
+    }
+    let _ = api_call(client, keyed.with_json(body.finish()))?
+}
+
+pub fn ApifyClient.metamorph(
+    client: ApifyClient, run_id: str, target_actor_id: str, input: std.json.Value,
+    build: Option<str> = .None,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run_id)?
+    let target = resource_id(target_actor_id)?
+    let url = "${client.origin}/v2/actor-runs/$id/metamorph?targetActorId=$target"
+    if build is .Some(tag) { url.push("&build=${query_value(tag)}") }
+    resource_data(client, http.ClientRequest.post(url).with_json(input))?
+}
+
+pub fn ApifyClient.reboot(client: ApifyClient, run_id: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run_id)?
+    resource_data(client, http.ClientRequest.post("${client.origin}/v2/actor-runs/$id/reboot"))?
+}

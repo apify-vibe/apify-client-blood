@@ -28,6 +28,20 @@ Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
 Loopback clients use no credentials. Requests reject redirects and non-2xx
 responses. Errors omit server response bodies. The client does not retry writes.
 
+## Manage the current Actor run
+
+Call `client.metamorph(run_id, target_actor_id, input, build)` to switch
+Actors. Omit `build` for the target Actor's default build.
+`client.reboot(run_id)` restarts the container. Both return the run object.
+Persist any state you need before either call.
+
+For pay-per-event Actors, `client.charge(run_id, event_name, count, idempotency_key)`
+submits one event batch. Supply a fifth argument, `.Some(request_id)`, for
+a multi-tenant Server Actor. Check the run's budget before charging. The
+[charge endpoint](https://docs.apify.com/api/v2/post-charge-run) accepts
+charges above that budget and deduplicates a key for only three minutes.
+Use a fresh key for each new batch.
+
 ## Run the tests
 
 Run `CONTAINER_ENGINE=podman scripts/test.sh` from this directory. The first

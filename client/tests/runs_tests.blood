@@ -1,0 +1,73 @@
+namespace apify_client.tests
+
+priv fn lifecycle(client: apify_client.ApifyClient)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { apify_client.ActorError }
+{
+    client.charge("r1", "PAGE_READ", 2, "bill-01")?
+    client.charge("r1", "PAGE_READ", 1, "bill-02", .Some("reqA"))?
+    let input = std.json.object()
+    input.push("run", .Str("input"))
+    let run = client.metamorph("r1", "owner/next", input.finish(), .Some("1.2.3"))?
+    expect_json(run, r#"{"id":"r1","status":"RUNNING"}"#)?
+    expect_json(client.metamorph("r1", "next", std.json.object().finish())?, r#"{"id":"r1"}"#)?
+    expect_json(client.reboot("r1")?, r#"{"id":"r1"}"#)?
+}
+
+@timeout(ms: 10000)
+test "charge requires an idempotency key and lifecycle calls return the run" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange {
+                line: "POST /v2/actor-runs/r1/charge", input: r#"{"eventName":"PAGE_READ","count":2}"#,
+                status: "201 Created", body: "{}", idempotency_key: "bill-01"
+            },
+            Exchange {
+                line: "POST /v2/actor-runs/r1/charge", input: r#"{"eventName":"PAGE_READ","count":1,"requestId":"reqA"}"#,
+                status: "201 Created", body: "{}", idempotency_key: "bill-02"
+            },
+            Exchange {
+                line: "POST /v2/actor-runs/r1/metamorph?targetActorId=owner~next&build=1.2.3",
+                input: r#"{"run":"input"}"#, body: r#"{"data":{"id":"r1","status":"RUNNING"}}"#
+            },
+            Exchange { line: "POST /v2/actor-runs/r1/metamorph?targetActorId=next", input: "{}", body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "POST /v2/actor-runs/r1/reboot", body: r#"{"data":{"id":"r1"}}"# },
+        ]
+        let message = against_stub(plan) { client => try lifecycle(client) }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "invalid charges and IDs fail before any request" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        for key in ["", " ", "line\r\nbreak"] {
+            let message = against_stub([]) { client => try client.charge("r1", "event", 1, key) }?
+            assert !message.is_empty()
+        }
+        let zero = against_stub([]) { client => try client.charge("r1", "event", 0, "valid") }?
+        assert !zero.is_empty()
+        let invalid = against_stub([]) { client => try client.charge("r1?x=y", "event", 1, "valid") }?
+        assert !invalid.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "a rejected charge is never replayed and an invalid run response fails" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [Exchange {
+            line: "POST /v2/actor-runs/r1/charge", input: r#"{"eventName":"event","count":1}"#,
+            status: "307 Temporary Redirect", headers: "Location: /redirected\r\n", idempotency_key: "once"
+        }]
+        let message = against_stub(plan) { client => try client.charge("r1", "event", 1, "once") }?
+        assert message == "Apify API returned HTTP 307"
+        for body in ["{}", r#"{"data":null}"#, r#"{"data":[]}"#] {
+            let bad = [Exchange { line: "POST /v2/actor-runs/r1/reboot", body: body.clone() }]
+            let error = against_stub(bad) { client => try { let _ = client.reboot("r1")? } }?
+            assert error == "Expected a data object"
+        }
+    }
+}
