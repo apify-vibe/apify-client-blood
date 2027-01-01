@@ -1,0 +1,79 @@
+namespace apify_client.tests
+
+priv layer FixedLookup(answers: Vec<str>): http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host != "api.apify.com" { fail http.FetchError.NoAddress { host: host.clone() } }
+        answers.clone()
+    }
+}
+
+priv layer RecordingNet(dialed: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.sys.Net needs { std.sys.Net } {
+    fn connect(addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<Vec<str>, ()>(dialed, |mut list: Vec<str>| { list.push("$addr") })
+        fail std.sys.io_of(std.os.ECONNREFUSED, "mock refused")
+    }
+    ..
+}
+
+priv fn platform_dial_attempts(answers: Vec<str>) -> Vec<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+{
+    let dialed = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex<Vec<str>>(move dialed)
+    provide { std.sys.Env.Test, RecordingNet(dialed), FixedLookup(answers) } {
+        std.sys.Env.TestControl.set("ACTOR_DEFAULT_DATASET_ID", "ds")
+        std.sys.Env.TestControl.set("ACTOR_DEFAULT_KEY_VALUE_STORE_ID", "kv")
+        std.sys.Env.TestControl.set("ACTOR_DEFAULT_REQUEST_QUEUE_ID", "rq")
+        std.sys.Env.TestControl.set("APIFY_TOKEN", "test-token")
+        let .Ok(client) = try apify_client.ApifyClient.platform() else { assert false; return [] }
+        let result = try client.users_me_get(apify_client.ApiOptions { timeout_ms: .Some(1000) })
+        assert result is .Err(apify_client.ActorError { message: "Apify API request failed" })
+    }
+    std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(dialed, |mut list: Vec<str>| -> Vec<str> { list.clone() })
+}
+
+@timeout(ms: 10000)
+test "IANA 100.64.0.0/10 boundary treats 100.63.57.80 as public and rejects CGNAT" {
+    assert !http.is_private("100.63.57.80")
+    assert !http.is_private("100.63.255.255")
+    assert http.is_private("100.64.0.0")
+    assert http.is_private("100.64.0.1")
+    assert http.is_private("100.127.255.255")
+    assert !http.is_private("100.128.0.0")
+    assert !http.is_private("100.128.0.1")
+    // Spot-check other RFC 6890 special-purpose ranges used in mixed DNS answers.
+    assert http.is_private("10.0.0.1")
+    assert http.is_private("127.0.0.1")
+    assert http.is_private("169.254.169.254")
+    assert http.is_private("172.16.0.1")
+    assert !http.is_private("172.15.255.255")
+    assert !http.is_private("172.32.0.0")
+    assert http.is_private("192.168.1.1")
+    assert http.is_private("::ffff:100.63.57.80")
+    assert http.is_private("64:ff9b::643f:3950")
+    assert http.is_private("fc00::1")
+    assert http.is_private("fe80::1%eth0")
+    assert !http.is_private("2606:4700::1")
+}
+
+@timeout(ms: 10000)
+test "platform requests dial 100.63.57.80 and fall back across public addresses when DNS mixes non-global entries" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty } {
+        // Single public IP just below 100.64.0.0/10 is dialed directly.
+        assert platform_dial_attempts(["100.63.57.80"]) == ["100.63.57.80:443"]
+
+        // Mixed CGNAT + public DNS skips the CGNAT entry and tries the remaining public addresses in order.
+        assert platform_dial_attempts(["100.64.0.1", "100.63.57.80", "100.128.0.1"]) == [
+            "100.63.57.80:443",
+            "100.128.0.1:443",
+        ]
+
+        // Mixed IPv4-mapped / NAT64 / link-local + public skips all non-global entries and dials 100.63.57.80.
+        assert platform_dial_attempts(["::ffff:100.63.57.80", "64:ff9b::643f:3950", "fe80::1%eth0", "100.63.57.80"]) == [
+            "100.63.57.80:443",
+        ]
+
+        // When every resolved address is non-global, SSRF protection refuses before any socket opens.
+        assert platform_dial_attempts(["100.64.0.1", "127.0.0.1", "10.0.0.1", "::1"]) == []
+    }
+}
