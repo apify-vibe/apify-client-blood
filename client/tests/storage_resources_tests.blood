@@ -70,6 +70,60 @@ test "request queue encodes the cursor and returns deduplication details" {
 }
 
 @timeout(ms: 10000)
+test "request queue lookup preserves the request and returns None on a 404" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange {
+                line: "GET /v2/request-queues/owner~sample/requests/item-1",
+                body: r#"{"data":{"id":"item-1","url":"https://example.org/","uniqueKey":"one","userData":{"label":"DETAIL"}}}"#
+            },
+            Exchange { line: "GET /v2/request-queues/owner~sample/requests/absent", status: "404 Not Found" },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let queue = client.request_queue("owner/sample")
+                let request = queue.get_request("item-1")? ?? std.json.Value.Null
+                expect_json(request, r#"{"id":"item-1","url":"https://example.org/","uniqueKey":"one","userData":{"label":"DETAIL"}}"#)?
+                if queue.get_request("absent")? is .Some(_) {
+                    fail apify_client.ActorError { message: "Expected a missing request" }
+                }
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "request queue lookup rejects invalid IDs and malformed replies without exposing response bodies" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        for id in ["", "../other", "x?y", "x#y", "x%2Fy"] {
+            let message = against_stub([]) { client => try { let _ = client.request_queue("rq").get_request(id)? } }?
+            assert !message.is_empty()
+        }
+        let line = "GET /v2/request-queues/rq/requests/one"
+        for (body, error) in [
+            ("{", "Expected a JSON response"),
+            (r#"{"data":null}"#, "Expected a data object"),
+            (r#"{"data":{"id":"two"}}"#, "Unexpected request ID"),
+        ] {
+            let plan = [Exchange { line: line.clone(), body: body.clone() }]
+            let message = against_stub(plan) { client => try { let _ = client.request_queue("rq").get_request("one")? } }?
+            assert message == error
+        }
+        for status in ["302 Found", "403 Forbidden", "500 Internal Server Error"] {
+            let plan = [Exchange { line: line.clone(), status: status.clone(), body: "private details" }]
+            let message = against_stub(plan) { client => try { let _ = client.request_queue("rq").get_request("one")? } }?
+            assert message == "Apify API returned HTTP ${status[0..3]}"
+        }
+        let plan = [Exchange { line, status: "404 Not Found" }]
+        let message = against_stub(plan) { client => try { let _ = client.request_queue_request_get("rq", "one")? } }?
+        assert message == "Apify API returned HTTP 404"
+    }
+}
+
+@timeout(ms: 10000)
 test "storage handles reject malformed IDs, keys and response shapes" {
     provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
               std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {

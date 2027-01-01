@@ -24,6 +24,10 @@ priv fn resource_data(client: ApifyClient, move request: http.ClientRequest) -> 
     fails { ActorError }
 {
     let response = api_call(client, move request)?
+    data_object(response)?
+}
+
+priv fn data_object(response: http.ClientResponse) -> std.json.Value fails { ActorError } {
     let .Ok(envelope) = try response.json<std.json.Value>() else {
         fail ActorError { message: "Expected a JSON response" }
     }

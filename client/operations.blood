@@ -77,5 +77,5 @@ priv fn operation(
             _ => fail ActorError { message: "Invalid content encoding" }
         }
     }
-    api_call(client, move request, record_redirect)?
+    api_call(client, move request, if record_redirect { .RecordDownload } else { .Success })?
 }

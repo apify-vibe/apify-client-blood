@@ -112,6 +112,23 @@ pub fn RequestQueueClient.get(resource: RequestQueueClient) -> std.json.Value
     get_data(resource.client, "request-queues/$id")?
 }
 
+/// A 404 can mean that the queue or the request is missing.
+pub fn RequestQueueClient.get_request(queue: RequestQueueClient, request_id: str) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(queue.id)?
+    let key = storage_segment(request_id)?
+    let req = http.ClientRequest.get("${queue.client.origin}/v2/request-queues/$id/requests/$key")
+    let response = api_call(queue.client, move req, .QueueLookup)?
+    if response.status == 404 { return .None }
+    let data = data_object(response)?
+    if (data.get("id") ?? .Null).as_str() != .Some(key) {
+        fail ActorError { message: "Unexpected request ID" }
+    }
+    .Some(data)
+}
+
 pub fn RequestQueueClient.list_requests(queue: RequestQueueClient, limit: u64 = 100, cursor: Option<str> = .None) -> std.json.Value
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { ActorError }

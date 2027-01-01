@@ -55,7 +55,7 @@ ASCII letters, digits, underscores and hyphens.
 
 Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
 Loopback clients use no credentials. Requests reject non-2xx responses except
-for the explicit record downloads above. Errors omit server response bodies.
+for the record downloads above and the queue lookup below. Errors omit server response bodies.
 The client does not retry writes.
 
 ## Choose a storage by ID or name
@@ -75,6 +75,12 @@ For key-value stores and queues, omit the cursor on the first call.
 Pass `.Some(nextExclusiveStartKey)` or `.Some(nextCursor)` from the last
 response to get the next page. The default queue shortcut
 `client.add_request(url, unique_key)` discards the response body.
+
+Use the `requestId` from `queue.add_request(url, unique_key)` to read one
+request with `queue.get_request(request_id)`. It returns `.Some(request)`
+with the full request object, or `.None` if the API returns 404 for the queue
+or request. The raw `client.request_queue_request_get(queue_id, request_id)`
+method still reports a 404 as an error.
 
 ## Work with Actors, runs and builds
 
