@@ -1,0 +1,153 @@
+namespace apify_client
+
+/// Handles borrow the original client so selecting a resource never copies credentials.
+priv fn get_data(client: ApifyClient, path: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    resource_data(client, http.ClientRequest.get("${client.origin}/v2/$path"))?
+}
+
+priv fn list_data(client: ApifyClient, path: str, offset: u64, limit: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    if limit == 0 || limit > 1000 { fail ActorError { message: "Expected a limit between 1 and 1000" } }
+    get_data(client, "$path?offset=$offset&limit=$limit")?
+}
+
+pub struct ActorClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.actor(client: ApifyClient, id: str) -> ActorClient from { client } {
+    ActorClient { client, id: id.clone() }
+}
+
+pub fn ActorClient.get(resource: ActorClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(resource.id)?
+    get_data(resource.client, "actors/$id")?
+}
+
+pub fn ApifyClient.list_actors(client: ApifyClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    list_data(client, "actors", offset, limit)?
+}
+
+pub fn ActorClient.start(actor: ActorClient, input: std.json.Value) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(actor.id)?
+    let req = http.ClientRequest.post("${actor.client.origin}/v2/actors/$id/runs")
+    resource_data(actor.client, req.with_json(input))?
+}
+
+pub fn ActorClient.build(actor: ActorClient, version: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(actor.id)?
+    if version.trim().is_empty() { fail ActorError { message: "Missing Actor version" } }
+    let url = "${actor.client.origin}/v2/actors/$id/builds?version=${query_value(version)}"
+    resource_data(actor.client, http.ClientRequest.post(url))?
+}
+
+pub fn ActorClient.runs(actor: ActorClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(actor.id)?
+    list_data(actor.client, "actors/$id/runs", offset, limit)?
+}
+
+pub fn ActorClient.builds(actor: ActorClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = resource_id(actor.id)?
+    list_data(actor.client, "actors/$id/builds", offset, limit)?
+}
+
+pub struct BuildClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.build(client: ApifyClient, id: str) -> BuildClient from { client } {
+    BuildClient { client, id: id.clone() }
+}
+
+pub fn BuildClient.get(resource: BuildClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(resource.id)?
+    get_data(resource.client, "actor-builds/$id")?
+}
+
+pub fn ApifyClient.list_builds(client: ApifyClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    list_data(client, "actor-builds", offset, limit)?
+}
+
+pub struct WebhookClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.webhook(client: ApifyClient, id: str) -> WebhookClient from { client } {
+    WebhookClient { client, id: id.clone() }
+}
+
+pub fn WebhookClient.get(resource: WebhookClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(resource.id)?
+    get_data(resource.client, "webhooks/$id")?
+}
+
+pub fn ApifyClient.list_webhooks(client: ApifyClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    list_data(client, "webhooks", offset, limit)?
+}
+
+pub fn ApifyClient.create_webhook(client: ApifyClient, config: std.json.Value) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let req = http.ClientRequest.post("${client.origin}/v2/webhooks")
+    resource_data(client, req.with_json(config))?
+}
+
+pub struct LogClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.log(client: ApifyClient, id: str) -> LogClient from { client } {
+    LogClient { client, id: id.clone() }
+}
+
+pub fn LogClient.get(log: LogClient) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(log.id)?
+    let req = http.ClientRequest.get("${log.client.origin}/v2/logs/$id")
+    let response = api_call(log.client, move req)?
+    response.text() catch {
+        _ => fail ActorError { message: "Expected a text log" }
+    }
+}

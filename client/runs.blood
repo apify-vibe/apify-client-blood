@@ -77,3 +77,80 @@ pub fn ApifyClient.reboot(client: ApifyClient, run_id: str) -> std.json.Value
     let id = storage_segment(run_id)?
     resource_data(client, http.ClientRequest.post("${client.origin}/v2/actor-runs/$id/reboot"))?
 }
+
+pub struct RunClient {
+    priv client: view ApifyClient
+    priv id: str
+}
+
+pub fn ApifyClient.run(client: ApifyClient, id: str) -> RunClient from { client } {
+    RunClient { client, id: id.clone() }
+}
+
+pub fn RunClient.get(resource: RunClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(resource.id)?
+    get_data(resource.client, "actor-runs/$id")?
+}
+
+pub fn ApifyClient.list_runs(client: ApifyClient, offset: u64 = 0, limit: u64 = 100) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    list_data(client, "actor-runs", offset, limit)?
+}
+
+pub fn RunClient.update(run: RunClient, fields: std.json.Value) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run.id)?
+    let req = http.ClientRequest.put("${run.client.origin}/v2/actor-runs/$id")
+    resource_data(run.client, req.with_json(fields))?
+}
+
+pub fn RunClient.abort(run: RunClient, gracefully: bool = false) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run.id)?
+    let url = "${run.client.origin}/v2/actor-runs/$id/abort?gracefully=$gracefully"
+    resource_data(run.client, http.ClientRequest.post(url))?
+}
+
+pub fn RunClient.resurrect(run: RunClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    let id = storage_segment(run.id)?
+    let req = http.ClientRequest.post("${run.client.origin}/v2/actor-runs/$id/resurrect")
+    resource_data(run.client, move req)?
+}
+
+pub fn RunClient.charge(
+    run: RunClient, event_name: str, count: u64, idempotency_key: str,
+    request_id: Option<str> = .None,
+)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    run.client.charge(run.id, event_name, count, idempotency_key, request_id)?
+}
+
+pub fn RunClient.metamorph(
+    run: RunClient, target_actor_id: str, input: std.json.Value, build: Option<str> = .None,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    run.client.metamorph(run.id, target_actor_id, input, build)?
+}
+
+pub fn RunClient.reboot(run: RunClient) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ActorError }
+{
+    run.client.reboot(run.id)?
+}

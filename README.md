@@ -1,7 +1,7 @@
 # Apify API client for BLOOD
 
-This unofficial client reads and writes JSON records, appends dataset items
-and adds URLs to the request queue. BLOOD is pre-alpha and its TLS
+This unofficial client manages Actor runs, builds, webhooks and storage
+through Apify API v2. BLOOD is pre-alpha and its TLS
 implementation is unaudited. Keep this experiment off production traffic.
 
 ## Use the default storages
@@ -27,6 +27,33 @@ ASCII letters, digits, underscores and hyphens.
 Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
 Loopback clients use no credentials. Requests reject redirects and non-2xx
 responses. Errors omit server response bodies. The client does not retry writes.
+
+## Work with Actors, runs and builds
+
+Select an Actor by ID, `owner/name` or `owner~name`. The client uses
+[`/v2/actors`](https://docs.apify.com/api/v2/actor-get) for all three.
+Resource handles borrow the client. Keep it alive while using them.
+
+```blood
+let actor = client.actor("owner/name")
+let runs = actor.runs(0, 10)?
+let builds = actor.builds(0, 10)?
+let log = client.log("buildOrRunId").get()?
+```
+
+| Handle | Operations |
+|---|---|
+| `client.actor(id)` | `get()`, `start(input)`, `build(version)`, `runs()`, `builds()` |
+| `client.run(id)` | `get()`, `update(fields)`, `abort(gracefully)`, `resurrect()`, `charge(...)`, `metamorph(...)`, `reboot()` |
+| `client.build(id)` | `get()` |
+| `client.log(build_or_run_id)` | `get()` returns the log as text |
+| `client.webhook(id)` | `get()` |
+
+Use `client.create_webhook(config)` with a JSON object. To page through
+collections, call `list_actors`, `list_runs`, `list_builds` or `list_webhooks`
+on the client. These methods and the Actor's `runs` and `builds` accept
+an offset and limit. They default to 0 and 100 and accept up to 1,000 per page.
+The client returns the API's `data` object, including pagination fields.
 
 ## Manage the current Actor run
 

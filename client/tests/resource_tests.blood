@@ -1,0 +1,103 @@
+namespace apify_client.tests
+
+priv fn sample(value: str) -> std.json.Value {
+    std.json.Value.parse(value) ?? std.json.Value.Null
+}
+
+@timeout(ms: 10000)
+test "Actor names, JSON input and build operations use canonical v2 paths" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/actors/owner~useful", body: r#"{"data":{"id":"ac"}}"# },
+            Exchange { line: "POST /v2/actors/ac/runs", input: r#"{"seed":1}"#, status: "201 Created", body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "GET /v2/actors/ac/runs?offset=2&limit=1", body: r#"{"data":{"offset":2,"limit":1,"total":3,"count":1,"items":[{"id":"r1"}]}}"# },
+            Exchange { line: "GET /v2/actors/ac/builds?offset=0&limit=100", body: r#"{"data":{"items":[{"id":"b1"}]}}"# },
+            Exchange { line: "POST /v2/actors/ac/builds?version=1.2", status: "201 Created", body: r#"{"data":{"id":"b1"}}"# },
+            Exchange { line: "GET /v2/actor-builds/b1", body: r#"{"data":{"id":"b1"}}"# },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                expect_json(client.actor("owner/useful").get()?, r#"{"id":"ac"}"#)?
+                let actor = client.actor("ac")
+                expect_json(actor.start(sample(r#"{"seed":1}"#))?, r#"{"id":"r1"}"#)?
+                expect_json(actor.runs(2, 1)?, r#"{"offset":2,"limit":1,"total":3,"count":1,"items":[{"id":"r1"}]}"#)?
+                expect_json(actor.builds()?, r#"{"items":[{"id":"b1"}]}"#)?
+                expect_json(actor.build("1.2")?, r#"{"id":"b1"}"#)?
+                expect_json(client.build("b1").get()?, r#"{"id":"b1"}"#)?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "run actions, plain text logs and webhook operations" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/actor-runs/r1", body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "PUT /v2/actor-runs/r1", input: r#"{"statusMessage":"done"}"#, body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "POST /v2/actor-runs/r1/abort?gracefully=true", body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "POST /v2/actor-runs/r1/resurrect", body: r#"{"data":{"id":"r1"}}"# },
+            Exchange { line: "GET /v2/logs/b1", content_type: "text/plain", body: "[start]\n[done]\n" },
+            Exchange { line: "GET /v2/webhooks/wh1", body: r#"{"data":{"id":"wh1"}}"# },
+            Exchange { line: "POST /v2/webhooks", input: r#"{"eventTypes":["ACTOR.RUN.SUCCEEDED"],"condition":{"actorId":"ac"},"requestUrl":"https://example.org/hook"}"#, status: "201 Created", body: r#"{"data":{"id":"wh1"}}"# },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let run = client.run("r1")
+                let result = r#"{"id":"r1"}"#
+                expect_json(run.get()?, result)?
+                expect_json(run.update(sample(r#"{"statusMessage":"done"}"#))?, result)?
+                expect_json(run.abort(true)?, result)?
+                expect_json(run.resurrect()?, result)?
+                if client.log("b1").get()? != "[start]\n[done]\n" {
+                    fail apify_client.ActorError { message: "Expected complete text log" }
+                }
+                expect_json(client.webhook("wh1").get()?, r#"{"id":"wh1"}"#)?
+                let config = sample(r#"{"eventTypes":["ACTOR.RUN.SUCCEEDED"],"condition":{"actorId":"ac"},"requestUrl":"https://example.org/hook"}"#)
+                expect_json(client.create_webhook(config)?, r#"{"id":"wh1"}"#)?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "resource lists preserve offset, limit and the data envelope contents" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/actors?offset=5&limit=2", body: r#"{"data":{"items":[],"total":5}}"# },
+            Exchange { line: "GET /v2/actor-runs?offset=5&limit=2", body: r#"{"data":{"items":[],"total":5}}"# },
+            Exchange { line: "GET /v2/actor-builds?offset=5&limit=2", body: r#"{"data":{"items":[],"total":5}}"# },
+            Exchange { line: "GET /v2/webhooks?offset=5&limit=2", body: r#"{"data":{"items":[],"total":5}}"# },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let page = r#"{"items":[],"total":5}"#
+                expect_json(client.list_actors(5, 2)?, page)?
+                expect_json(client.list_runs(5, 2)?, page)?
+                expect_json(client.list_builds(5, 2)?, page)?
+                expect_json(client.list_webhooks(5, 2)?, page)?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
+test "resource paths and pagination reject invalid input before sending" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        for id in ["", "/", "~", "../other", "x/y/z", "x?y", "x#y", "x%2Fy", "name~"] {
+            let error = against_stub([]) { client => try { let _ = client.actor(id).get()? } }?
+            assert !error.is_empty()
+        }
+        for limit in [0u64, 1001] {
+            let error = against_stub([]) { client => try { let _ = client.list_runs(0, limit)? } }?
+            assert !error.is_empty()
+        }
+    }
+}
