@@ -31,6 +31,7 @@ responses. Errors omit server response bodies. The client does not retry writes.
 ## Choose a storage by ID or name
 
 Pass an ID, `owner/name` or `owner~name` to any of these methods.
+For your own storage, use `~name`. The client rejects `/name`.
 Call `get()` on the returned handle to read the storage metadata.
 
 | Handle | Read | Write |
@@ -47,8 +48,10 @@ response to get the next page. The default queue shortcut
 
 ## Work with Actors, runs and builds
 
-Select an Actor by ID, `owner/name` or `owner~name`. The client uses
-[`/v2/actors`](https://docs.apify.com/api/v2/actor-get) for all three.
+Select an Actor by ID, `owner/name`, `owner~name` or `~name` for your own Actor.
+Actor and storage owners may include dots, as in `jane.doe/my-actor`.
+The client sends both `jane.doe/my-actor` and `jane.doe~my-actor` to
+[`/v2/actors`](https://docs.apify.com/api/v2/actor-get) as `jane.doe~my-actor`.
 Resource handles borrow the client. Keep it alive while using them.
 
 ```blood

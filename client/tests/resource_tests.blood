@@ -88,10 +88,39 @@ test "resource lists preserve offset, limit and the data envelope contents" {
 }
 
 @timeout(ms: 10000)
+test "Actor and storage names retain owner dots and the current account shorthand" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let plan = [
+            Exchange { line: "GET /v2/actors/jane.doe~my-actor", body: r#"{"data":{}}"# },
+            Exchange { line: "GET /v2/actors/jane.doe~my-actor", body: r#"{"data":{}}"# },
+            Exchange { line: "GET /v2/actors/~my-actor", body: r#"{"data":{}}"# },
+            Exchange { line: "GET /v2/datasets/~mine", body: r#"{"data":{}}"# },
+            Exchange { line: "GET /v2/key-value-stores/jane.doe~store", body: r#"{"data":{}}"# },
+            Exchange { line: "GET /v2/request-queues/~queue", body: r#"{"data":{}}"# },
+        ]
+        let message = against_stub(plan) { client =>
+            try {
+                let _ = client.actor("jane.doe/my-actor").get()?
+                let _ = client.actor("jane.doe~my-actor").get()?
+                let _ = client.actor("~my-actor").get()?
+                let _ = client.dataset("~mine").get()?
+                let _ = client.key_value_store("jane.doe/store").get()?
+                let _ = client.request_queue("~queue").get()?
+            }
+        }?
+        assert message.is_empty()
+    }
+}
+
+@timeout(ms: 10000)
 test "resource paths and pagination reject invalid input before sending" {
     provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
               std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
-        for id in ["", "/", "~", "../other", "x/y/z", "x?y", "x#y", "x%2Fy", "name~"] {
+        for id in [
+            "", "/", "~", "/name", "./other", "../other", "...~other", "~~name", "~a/b",
+            "x/y/z", "x?y", "x#y", "x%2Fy", "name~", "owner~name.ext", "jane.doe", "a.?b/name",
+        ] {
             let error = against_stub([]) { client => try { let _ = client.actor(id).get()? } }?
             assert !error.is_empty()
         }

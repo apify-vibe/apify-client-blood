@@ -1,11 +1,13 @@
 namespace apify_client
 
-/// Actor and storage APIs accept a plain ID or an owner and name joined by a tilde.
+/// A leading tilde means the current account. A leading slash is never a resource ID.
 priv fn resource_id(id: str) -> str fails { ActorError } {
     let parts = id.replace("/", "~").split("~")
     if parts.len() == 1 { return storage_segment(id)? }
     if parts.len() != 2 { fail ActorError { message: "Invalid resource ID" } }
-    let owner = storage_segment(parts[0])?
+    let owner = parts[0]
+    // Only the owner may include dots. Its other characters must form a nonempty segment.
+    if !id.starts_with("~") { let _ = storage_segment(owner.replace(".", ""))? }
     let name = storage_segment(parts[1])?
     "$owner~$name"
 }
