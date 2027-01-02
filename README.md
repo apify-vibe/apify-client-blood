@@ -1,20 +1,25 @@
 # Apify API client for BLOOD
 
-This unofficial client manages Actor runs, builds, webhooks and storage
-through Apify API v2. BLOOD is pre-alpha and its TLS
-implementation is unaudited. Keep this experiment off production traffic.
+Use this client to manage Apify Actor runs, builds, webhooks, and storage
+through Apify API v2. It's an unofficial experimental fork of the client
+from [Crawlee in BLOOD](https://github.com/apify-vibe/crawlee-blood),
+licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for credits to
+Crawlee and Apify, including Apify's OpenAPI schema and Rust client.
+
+**BLOOD is pre-alpha. Its cryptography and TLS implementations are unaudited.**
+Keep this client off production traffic.
 
 The [example Actor](.actor/README.md) compiles the client into a nonroot
 container. It reads text from `INPUT` and saves line and byte counts to
 the default dataset and the `OUTPUT` record. Run its offline smoke test
 from the repository root.
 
-## Call any API endpoint
+## Call an operation in the pinned API schema
 
 The [coverage table](docs/coverage.md) lists all 243 operations in the pinned
 Apify OpenAPI v2 schema. Call the method on `ApifyClient` with the arguments
 shown, followed by optional `ApiOptions`. Each returns an `http.ClientResponse`
-with status, headers and body bytes. Decode JSON with
+with status, headers, and body bytes. Decode JSON with
 `response.json<std.json.Value>()?` to keep the full envelope.
 
 ```blood
@@ -47,11 +52,12 @@ client.set_record("OUTPUT", input)?
 client.add_request("https://example.org/", "example")?
 ```
 
-`ApifyClient.platform()` reads the run's platform credentials and default
-storage IDs from the environment. The client looks for `ACTOR_DEFAULT_DATASET_ID`,
-`ACTOR_DEFAULT_KEY_VALUE_STORE_ID` and `ACTOR_DEFAULT_REQUEST_QUEUE_ID`
-before the corresponding `APIFY_DEFAULT_*` names. IDs and record keys accept
-ASCII letters, digits, underscores and hyphens.
+`ApifyClient.platform()` requires `APIFY_TOKEN` and all three default storage
+IDs, even for an account read. The client looks for `ACTOR_DEFAULT_DATASET_ID`,
+`ACTOR_DEFAULT_KEY_VALUE_STORE_ID`, and `ACTOR_DEFAULT_REQUEST_QUEUE_ID`
+before the corresponding `APIFY_DEFAULT_*` names. Default IDs and record keys
+in the storage helpers accept ASCII letters, digits, underscores, and hyphens.
+For keys with spaces, use the raw API methods shown above.
 
 Only the fixed HTTPS origin `api.apify.com` can receive a bearer header.
 Loopback clients use no credentials. Requests reject non-2xx responses except
@@ -82,7 +88,7 @@ with the full request object, or `.None` if the API returns 404 for the queue
 or request. The raw `client.request_queue_request_get(queue_id, request_id)`
 method still reports a 404 as an error.
 
-## Work with Actors, runs and builds
+## Work with Actors, runs, and builds
 
 Select an Actor by ID, `owner/name`, `owner~name` or `~name` for your own Actor.
 Actor and storage owners may include dots, as in `jane.doe/my-actor`.
@@ -121,16 +127,19 @@ Persist any state you need before either call.
 
 For pay-per-event Actors, `client.charge(run_id, event_name, count, idempotency_key)`
 submits one event batch. Supply a fifth argument, `.Some(request_id)`, for
-a multi-tenant Server Actor. Check the run's budget before charging. The
-[charge endpoint](https://docs.apify.com/api/v2/post-charge-run) accepts
-charges above that budget and deduplicates a key for only three minutes.
-Use a fresh key for each new batch.
+a multi-tenant Server Actor. Check the run's budget before charging and use
+a fresh key for each new batch. See the [charge endpoint](https://docs.apify.com/api/v2/post-charge-run)
+for platform rules.
 
 ## Run the tests
 
 Run `CONTAINER_ENGINE=podman scripts/test.sh` from this directory. The first
 image build fetches the pinned compiler and dependencies. Test containers
 have no external network access and require no account or credentials.
+
+The [loopback tests](client/tests/openapi_tests.blood) check HTTP routing and
+transport for all 243 operations. Apify enforces request schemas and permissions.
+The offline suite also tests both live scripts against local fixtures.
 
 The suite runs `python3 scripts/openapi.py --check` before compilation.
 It checks the schema digest, each public operation and the generated tests
@@ -152,20 +161,25 @@ Each list requests one result. Expect one `PASS` or `FAIL` per call and a
 nonzero exit code if any check fails. The script omits response bodies.
 
 For broader coverage, run `scripts/live-verify.sh` with `APIFY_TOKEN` in the
-environment. By default it runs eleven read-only `limit=1` GET checks across
-account info, Actors, Store, datasets, key-value stores, request queues, runs,
-builds, webhooks, tasks and schedules. Pass `--write` to also run ephemeral
-create, read, write and delete checks on one dataset, one key-value store
-(JSON and `text/plain` bytes records) and one request queue (including
-duplicate detection), named `blood-live-verify-*`. Cleanup DELETE calls run
-unconditionally even if an intermediate check fails; if a create call fails
-with an unclear outcome (timeout, 5xx or unreadable response), the runner
-repeats the named POST once to find and delete any created storage. Clear 4xx
-create refusals report `SKIP`, and any skipped or failed cleanup prints only
-the generated random storage name so it can be audited. No Actor runs, builds
-or external webhooks are started, and stdout contains only redacted `PASS`,
-`SKIP` or `FAIL` lines.
+environment. By default it reads the current account and sends ten list
+requests with `limit=1`. These cover Actors, Apify Store, datasets, key-value
+stores, request queues, runs, builds, webhooks, tasks, and schedules.
+
+Pass `--write` to create one dataset, one key-value store, and one request
+queue with names starting with `blood-live-verify-`. The script checks writes
+and reads, including JSON and text records and duplicate queue requests.
+Once it has a storage ID, it attempts deletion even if a later check fails.
+
+A 4xx response to a create request reports `FAIL` for the write and `SKIP`
+for cleanup. If the outcome is unclear, the script repeats the named POST
+once to recover the ID. Check the printed storage name after any skipped
+or failed cleanup.
+
+The live run at [44d0f30](https://github.com/apify-vibe/apify-client-blood/commit/44d0f309f00e5abb92f75e919a9cb3b1bb367369)
+passed 11 read checks and all 17 checks with `--write`, using a pinned public
+IP for the API. These scripts cover only part of the schema. They don't
+start Actor runs or builds, submit charges, or create webhooks.
 
 The [Apify API v2 reference](https://docs.apify.com/api/v2) defines the HTTP
 operations. The [Rust client](https://github.com/apify/apify-client-rust)
-informed the resource design. See [NOTICE](NOTICE) and [LICENSE](LICENSE).
+informed the resource design.
